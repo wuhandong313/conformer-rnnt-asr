@@ -30,6 +30,8 @@ Keep training options in YAML: `train.py` accepts one configuration path. Keep m
 
 No coverage threshold is configured. Add focused regression tests as `tests/test_<feature>.py` and run them with `python -m unittest discover -s tests`. For compression changes, verify tensor shapes, sequence lengths, preserved right-context frames, and legacy behavior. Run a small evaluation when assets are available; fixed phone69/IPA configs report corpus PER and word-BPE configs report corpus WER, along with RTF.
 
+Run unit, regression, smoke, and other software tests on the local development machine. Do not run tests on the training server; reserve it for explicitly authorized training or evaluation jobs.
+
 ## Commit & Pull Request Guidelines
 
 History commonly uses short, imperative messages with prefixes such as `feat(eval):`, `fix(pipeline):`, and `artifacts:`. Follow that pattern and keep commits focused.
@@ -39,6 +41,8 @@ PRs should explain the behavior change, affected configuration, validation comma
 ## Configuration & Artifacts
 
 Keep credentials in ignored `remote-access.md`. Keep datasets and files larger than 10 MiB untracked. Small logs, scripts, experiment records and word tokenizer models are synchronized when explicitly requested; runtime caches and environments stay local. Match tokenizer vocabulary and preprocessing settings to the checkpoint, and use distinct experiment/output paths. See `docs/repository_sync.md` for consolidated branches and server paths.
+
+For source code and configuration intended for a server run, use Git to synchronize: commit and push from the development checkout, then fetch/pull the matching branch on the server before launching. Do not deploy code by copying files directly. Keep credentials, datasets, checkpoints, and other large artifacts outside Git according to the rules above.
 
 `configs/ipa_vocab.json` is the tracked fixed IPA inventory. IPA labels use whitespace-delimited complete phones in external Epitran files, read from external `<subset_with_underscores>/ipa` files by `ipa_labels.py`; do not split Unicode characters or mix legacy phoneme conventions. See `docs/ipa_vocabulary_review.md` for the mapping and data audit.
 
