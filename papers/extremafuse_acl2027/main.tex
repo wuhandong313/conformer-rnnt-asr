@@ -113,23 +113,11 @@ Figure~\ref{fig:budget} shows the fusion checkpoints that are undominated within
 \section{Can Fusion Replace Fixed Stride?}
 \label{sec:results}
 
-\paragraph{Replacing the front end alone.}
-We group test-clean utterances by their exact number of input Mel frames. Of 636 lengths shared by two or more utterances (2,054 utterances in total), 629 yield more than one output length under Mel fusion. Stride~4 gives a single output length in every group. We next test how well these adaptive steps support phone recognition.
+\subsection{Matching the error or compute of a fixed stack}
 
-Mel-only fusion and stride~4 both reduce the sequence before the first Conformer layer. At backbone width 128, Mel processes 1,179 steps and reaches 5.578\% PER at 8.115 GMAC. Stride~4 processes 751 steps and reaches 6.129\% at 4.336 GMAC. Mel thus spends 87.2\% more compute for a 0.551-point reduction in PER. The 256-wide and 512-wide stacks keep the same 751-step grid, at higher cost (Table~\ref{tab:points}).
+The 512-dimensional stride-4 baseline sets two targets in Figure~\ref{fig:budget}. It reaches 5.649\% PER and costs an estimated 27.679 GMAC in the encoder and fusion operations counted for a 30-second input. Taking its observed PER as the ceiling, the least costly fusion configuration is Mel alone. It reaches 5.578\% PER at 8.115 GMAC, a 70.7\% reduction. The paired 95\% interval for the PER difference spans zero ($[-0.333,+0.179]$ percentage points). Taking the baseline's compute as the ceiling instead, a single fusion after layer~5 gives the lowest observed PER, 4.781\% at 21.380 GMAC. This is a reduction of 0.868 percentage points in PER (paired interval for fusion minus baseline $[-1.143,-0.628]$) and 22.8\% in estimated MACs.
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=.91\textwidth]{figures/fusion_weights.png}
-\caption{Measured distances and mixing weights for Mel+L5. The same 0.64-second excerpt appears at both sites. Rows of a weight map are emitted vectors; neighboring rows can share input frames. Layer-5 positions are placed on the Mel time axis, although the hidden vectors already contain contextual information.}
-\label{fig:weights}
-\end{figure*}
-
-\paragraph{What changes under the same compute budget?}
-At the 128-wide stride-4 budget of 4.336 GMAC, Mel+L3 uses 3.7\% fewer encoder and fusion MACs. Its observed PER is 0.108 percentage points lower, with a paired 95\% interval that includes zero ($[-0.241,+0.034]$). Under the 256-wide stack's 10.394 GMAC budget, Mel is the lowest-PER fusion checkpoint. It uses 21.9\% less estimated compute and its observed PER is 0.021 points lower, with a paired interval of $[-0.209,+0.174]$. Under the 512-wide reference's 27.679 GMAC budget, L5 has the lowest observed fusion PER, 4.781\% at 21.380 GMAC. Relative to this reference, the difference is $-0.868$ points, with a paired interval of $[-1.143,-0.628]$ (Table~\ref{tab:matched}). The medium- and high-budget comparisons include differences in backbone width.
-
-\paragraph{How much compute meets each reference PER?}
-Mel+L3 also uses the least compute among fusion checkpoints at or below the narrow stack's observed PER. Mel is the least costly fusion checkpoint at or below the 256-wide stack's 5.599\% observed PER and the 512-wide stack's 5.649\%. Mel+L5 costs 5.268 GMAC at 5.688\% PER, above both of these observed ceilings. The paired interval for Mel versus the 512-wide stack is $[-0.333,+0.179]$ percentage points (Table~\ref{tab:paired}).
+Backbone width helps explain how input fusion meets the first target. Its 128-dimensional encoder processes 1,179 steps on the reference input, whereas the 512-dimensional stack processes 751. Mel also meets the 256-dimensional stack's observed PER (5.578\% versus 5.599\%) with 21.9\% fewer MACs. At equal width, however, the 128-dimensional stack costs just 4.336 GMAC. Mel alone exceeds this budget by 87.2\%, even though its PER is 0.551 points lower. Reaching the narrow stack's budget requires a second fusion site among the configurations in Figure~\ref{fig:budget}.
 
 \begin{table}[t]
 \centering
@@ -146,25 +134,37 @@ System A / reference B & $\Delta$PER & 95\% interval\\
 \label{tab:paired}
 \end{table}
 
-\paragraph{How does placement change the trade-off?}
-Adding a layer-5 fusion site to Mel fusion reduces the 30-second cost by a further 35.1\%, with a 0.110-point increase in PER. Moving that second site to layer~3 leaves 483 final steps instead of 474. Layers~4 and~5 each receive 483 inputs instead of 1,179, cutting the cost by 20.8\%. The price is 628 more phone errors ($+0.332$ points, paired interval $[+0.209,+0.452]$). The reported checkpoints differ in training exposure.
+\subsection{Reaching lower budgets with a second fusion stage}
 
-\section{What Do the Shorter Sequences Preserve?}
+The two-stage systems reuse the same five-frame fusion rule at the Mel input and at a chosen encoder layer. Adding a site after layer~5 reduces the estimated cost from 8.115 to 5.268 GMAC ($-35.1\%$). PER rises from 5.578\% to 5.688\%, a difference of $+0.110$ points with a paired interval of $[-0.011,+0.232]$. Moving the second site from layer~5 to layer~3 leaves the final sequence almost as long (483 versus 474 steps), but layers~4 and~5 now process 483 steps each instead of 1,179. This saves a further 20.8\%, bringing the cost to 4.174 GMAC. PER rises to 6.020\%, or 628 additional phone errors relative to Mel+L5 ($+0.332$ points, paired interval $[+0.209,+0.452]$).
 
-\paragraph{Which input frames contribute?}
-We inspect Mel+L5 on 100 test-clean utterances, sampled by a deterministic hash, ten per reference speaking-rate decile (37 speakers). At its second site, 40.19\% of positions become centers and 98.24\% fall inside at least one window. In total, 97.03\% receive weight at least 0.05 in at least one output. Each output combines 3.89 effective inputs on average, with effective count $1/\sum_j\alpha_{cj}^2$. Overlap allows a small set of output steps to draw on almost all input positions (Figure~\ref{fig:weights}).
+Mel+L3 thus fits the 128-dimensional stack's budget with 3.7\% fewer estimated MACs at the same width. Its observed PER is 6.020\% versus 6.129\% for the stack (paired difference $-0.108$ points, interval $[-0.241,+0.034]$). A second stage also reduces the cost of full beam-20 decoding. Counting encoder, fusion, predictor and joiner operations, Mel, Mel+L5 and Mel+L3 use 0.3821, 0.2325 and 0.2087 GMAC per second of audio, respectively, compared with 0.2440 for the narrow stack (Table~\ref{tab:decode}). Stage count and placement therefore give a choice of measured error and cost when configuring a recognizer. Each point comes from a separate training run, with different update counts at checkpoint selection.
 
-\paragraph{Planned analysis of local distortion and phone transitions.}
-By convexity, Eq.~\ref{eq:fuse} gives
-$\|z_c-h_c\|_2^2 \leq \sum_{j\in W_c}\alpha_{cj}\|h_j-h_c\|_2^2$.
-We plan to report this bound relative to the mean input-frame energy at each site, together with weighted coverage at both the Mel and layer-5 sites. This tests whether the overlapping windows combine similar representations at both stages. Given independent phone alignments, we will compare the proximity of peak and valley centers to phone boundaries against equally spaced centers at matched counts. We will use the corresponding Mel center as the time anchor for each layer-5 position.
-\emph{[Add per-stage distortion and coverage statistics and the phone-boundary comparison.]}
+\section{Speaking Rate and Interpretation of Fusion}
 
-\paragraph{What happens if each utterance keeps exactly as many steps?}
-We freeze this checkpoint and, on the same 100 utterances, replace only its second fusion stage. If the native stage emits $K$ vectors for an utterance, we partition its input into $K$ contiguous bins and take each mean. This changes both the positions and the weights while preserving the output length utterance by utterance. Reference-transcript negative log-likelihood rises from 0.1423 to 0.1435 nats per phone under uniform pooling (difference $+0.00117$, paired 95\% interval $[-0.00241,+0.00499]$). At this contextual layer the diagnostic leaves the contribution of adaptive center selection and weighting unresolved. A separately trained uniform reducer at the same width and frame budget would test that contribution on decoded PER.
+\subsection{Which errors change with speaking rate?}
 
-\paragraph{Which phone errors change?}
-For this diagnostic, we use the archived epoch-10 checkpoint of the 512-wide stride-4 stack. Against that checkpoint, Mel+L5 makes 103 fewer errors overall. It avoids 832 deletions while making 235 more substitutions and 494 more insertions. Grouping by reference phones per minute including pauses, the fastest three deciles account for 504 of the avoided deletions. The fast-minus-slow difference in the PER contrast is $-0.273$ points (paired interval $[-0.697,+0.154]$), so we cannot localize a benefit to fast speech. Appendix~\ref{app:rate} reports rate-group PER and compute for the eight main comparison systems.
+We rank the original test-clean recordings by reference phones per minute of audio, including pauses, and split them into ten groups of 262. Against the 512-dimensional stack, L5 has lower observed PER in the slow, middle and fast groups formed by pooling deciles 1--3, 4--7 and 8--10 (Table~\ref{tab:rate}). In the slow and fast groups, L5 scores 4.879\% and 4.938\%, respectively, against 6.223\% and 6.251\% for the stack. Mel alone also has lower observed PER in those two groups, but higher PER in the middle group (5.351\% versus 4.895\%).
+
+The near tie between Mel and the 256-dimensional stack at corpus level conceals a reversal. Mel has higher PER in each of the five slower deciles and lower PER in each of the five faster deciles. In the fastest decile, Mel makes 361 fewer deletions, 10 more substitutions and 101 more insertions, a net reduction of 250 errors over 22,123 reference phones (6.410\% versus 7.540\% PER). Mel emits 39.57 centers per second of audio in the slowest decile and 39.08 in the fastest. The change in errors thus occurs at similar average output rates. The Mel-minus-stack PER difference shifts by $-1.531$ percentage points from the slow group to the fast group (paired 95\% interval $[-1.921,-1.122]$). These recordings also differ in speaker, content and pause duration.
+
+\subsection{Which frames contribute to an output?}
+
+Mel fusion varies the number of output positions even among recordings of equal duration in frames. Of the 636 input lengths shared by at least two test-clean utterances, 629 yield more than one output length. Figure~\ref{fig:weights} traces the decision for a single excerpt through both stages of Mel+L5. Peaks and valleys determine which positions emit vectors. Overlapping windows let neighboring frames contribute to several of those vectors.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.91\textwidth]{figures/fusion_weights.png}
+\caption{Measured distances and mixing weights for the same 0.64-second excerpt at both sites of Mel+L5. Each row of a weight map represents one emitted vector. Neighboring rows can share input frames. Layer-5 positions appear on the Mel time axis and represent contextualized inputs.}
+\label{fig:weights}
+\end{figure*}
+
+We measure these contributions on 100 test-clean utterances from 37 speakers, ten utterances per rate decile (Appendix~\ref{app:rate}). Only 39.43\% of Mel frames become centers, yet 94.56\% receive weight of at least 0.05 in some emitted vector. At the second site, the corresponding fractions are 40.19\% and 97.03\%. A vector combines an average of 3.43 effective inputs at the first site and 3.89 at the second, using $1/\sum_{j\in W_c}\alpha_{cj}^2$ to measure how widely its weights are distributed.
+
+To test whether the trained recognizer needs these particular groupings, we freeze Mel+L5 and replace its second site with means of contiguous bins. For each of the same 100 utterances we use exactly as many bins as the native stage emits vectors. Uniform pooling changes both positions and weights. Reference-transcript negative log-likelihood moves from 0.1423 to 0.1435 nats per phone (paired difference $+0.00117$, 95\% interval $[-0.00241,+0.00499]$). This intervention leaves the relative contributions of selection and weighting unresolved.
+
+\paragraph{Phone coverage in an earlier pilot.}
+A separate pilot used the same peak and valley indexing rule on the unsmoothed $\ell_1$ distance between successive 512-dimensional first-layer states on a 20\,ms grid. We compared the selected centers with phone intervals from the Montreal Forced Aligner \citep{mcauliffe17_interspeech}. Within each labeled interval, we counted the duration covered by selected 20\,ms frames starting inside it, clipping each frame at the phone end. Across 100 utterances, ten per rate decile, a mean of 91.07\% of phone intervals per utterance had at least one tenth of their duration covered. At a threshold of half the phone's duration, the proportion fell to 28.55\%. This pilot measures how widely centers reach across phones. Phone-level coverage for the current cosine detector and for equally spaced centers at the same per-utterance counts remains an open comparison.
 
 \section{Related Work}
 \paragraph{Choosing the encoder time grid.}
@@ -177,10 +177,10 @@ A-ToMe merges adjacent tokens with similar attention keys in a transducer \citep
 Length-Adaptive Transformer evaluates text encoders along an accuracy--cost frontier \citep{kim-cho-2021-length}. For visual tokens, \citet{ji-etal-2026-vispco} search over pruning configurations across layers at a specified budget. We compare separately trained placements and charge each layer for the frames it receives. The choice of control also matters. \citet{liao-etal-2026-using} find that simple image downsampling can outperform several visual token compression methods on common benchmarks. The analogous controls here are the narrow fixed stack and the intervention that preserves each utterance's output length. Only the former is independently trained.
 
 \section{Conclusion}
-In these offline phone recognizers, a fixed four-frame stack can be replaced at the input. The same operator can reduce the sequence after a contextual layer. At width 128, input fusion spends more compute to reduce PER, while adding a second site after layer~3 brings the cost below the stack's budget with a similar observed PER. The input-only model also uses less compute than the 256-wide stack and has a similar observed PER. Across the two-site systems, earlier second-stage fusion reduces compute and raises PER. Training periodic and adaptive reducers at the same width, placement and frame budget would test how much of this trade-off comes from the fusion rule.
+For offline speech recognition on LibriSpeech, ExtremaFuse offers two ways to use the 512-dimensional stride-4 reference budget. Fusion at the Mel input reaches a similar observed PER with 70.7\% fewer estimated encoder and fusion MACs. Fusion after layer~5 lowers PER by 0.868 percentage points within the same budget. Reapplying the operator after an initial Mel fusion extends the range to smaller budgets. With the second site after layer~3, the 128-dimensional fusion model fits the compute budget of the stride-4 stack of the same width. The weights show how most input frames can contribute even when fewer than half become centers.
 
 \section*{Limitations}
-We evaluate fixed-stride frame stacking and adaptive fusion for offline phone recognition on English read speech. Strided convolution is a separate front end and requires its own comparison. Test-clean informed the selection of the reported systems and their retention calibration. The speaker intervals condition on these checkpoints from one training seed. Encoder widths, token batch budgets and selected update counts vary. Training periodic and adaptive reducers at the same width, placement and frame budget across seeds would separate those factors. A held-out corpus with frozen calibration would test generalization. We lack aligned phone boundaries for validating individual centers. The reported costs cover major arithmetic operations and omit memory traffic and device execution time.
+We evaluate fixed-stride frame stacking and adaptive fusion for offline phone recognition on English read speech. Strided convolution is a separate front end and requires its own comparison. Test-clean informed the selection of the reported systems and their retention calibration. The speaker intervals condition on these checkpoints from one training seed. Encoder widths, token batch budgets and selected update counts vary. Training periodic and adaptive reducers at the same width, placement and frame budget across seeds would separate those factors. A held-out corpus with frozen calibration would test generalization. The phone-alignment pilot used an earlier detector, so the correspondence between individual ExtremaFuse centers and phone boundaries remains unmeasured. The reported costs cover major arithmetic operations and omit memory traffic and device execution time.
 
 \section*{Ethical Considerations}
 The references encode a particular inventory of stressed English phones. An error against that inventory need not be a mispronunciation. These audiobook results should not be used to judge individual speakers or accents.
