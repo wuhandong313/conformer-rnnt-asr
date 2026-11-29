@@ -1,0 +1,138 @@
+{
+  "complete": true,
+  "models": {
+    "stride4_dim264": {
+      "model": {
+        "name": "stride4_dim264",
+        "stride": 4,
+        "expected_parameters": 10834678,
+        "training_commit": "401c399538810b67dfa0fcd3a7e887767bbb0f35",
+        "checkpoint": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/output/local_cpu_20261122/models/stride4_dim264/val-none-epoch=18-step=43700.ckpt",
+        "checkpoint_sha256": "1b419aa75d00e0b2f8ae29b7157be73897c3de5aac6905c97d6c1fbb588e98a8",
+        "config": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/config.yaml",
+        "config_sha256": "e9a093f1726a7f4d9a76b2dee870c504d4051784720934daaaebdebeb581684b",
+        "training_config": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/training_config.yaml",
+        "training_config_sha256": "c9e85a33af320cda55093ebd8e060685860dae177b856f53af02f8cb9805f8d9",
+        "offline_native_definition": {
+          "version": 1,
+          "sequence_mode": "offline",
+          "tail_alignment": "zero_pad_ceil",
+          "stride": 4,
+          "input_projection": 66,
+          "encoding_dim": 256,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "layers": [
+            2,
+            8
+          ],
+          "detector": null,
+          "mixer": null,
+          "filter": "none",
+          "window_size": 5,
+          "weight_predictor_mode": "diff5"
+        },
+        "server_training": {
+          "status": "trained",
+          "config": "/test21/conformer-rnnt-asr/configs/server_phone69_460h_offline_native_stride4_none_dim264_s42_e50.yaml",
+          "config_sha256": "c9e85a33af320cda55093ebd8e060685860dae177b856f53af02f8cb9805f8d9",
+          "code_commit": "401c399538810b67dfa0fcd3a7e887767bbb0f35",
+          "pid": 31450,
+          "started_at": "2026-11-22T17:07:40.608587+00:00",
+          "epochs": 50,
+          "early_stopping": false,
+          "max_token_limit": 7000,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean",
+          "tokenizer": "phone69",
+          "resume_checkpoint": null,
+          "internal_dim": 264,
+          "num_heads": 8,
+          "sequence_mode": "offline",
+          "compression": {
+            "filter": "none"
+          },
+          "output_dim": 256,
+          "ffn_dim": 512,
+          "time_reduction_stride": 4,
+          "updated_at": "2026-11-23T05:32:57.600414+00:00",
+          "epoch_boundary_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_stride4_none_dim264_s42_e50/checkpoints/epoch-boundary-epoch=50-step=117500-6eb8b83ea8e2.ckpt",
+          "epoch_boundary_metadata": {
+            "previous_max_token_limit": 7000,
+            "resume_global_step": 117500,
+            "resume_completed_epochs": 50,
+            "resume_at_epoch_boundary": true
+          },
+          "epoch": 50,
+          "global_step": 117500,
+          "observed_compression_lengths": null,
+          "best_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_stride4_none_dim264_s42_e50/checkpoints/val-none-epoch=18-step=43700.ckpt"
+        },
+        "validation_checkpoint": {
+          "epoch_zero_based": 18,
+          "global_step": 43700,
+          "validation_loss": 10.066215515136719,
+          "monitor": "Losses/val_loss"
+        }
+      },
+      "utterances": 2620,
+      "reference_phones": 189023,
+      "phone_errors": 10795,
+      "corpus_PER": 0.0571094522888749,
+      "audio_seconds": 19452.480625,
+      "components_macs": {
+        "encoder_weights": 5056962205680,
+        "attention_products": 709145147040,
+        "projections": 43247607744,
+        "fusion_mlp": 0,
+        "detector_dots": 0,
+        "fusion_weighted_sum": 0,
+        "predictor": 2135092690944,
+        "joiner": 303618237440
+      },
+      "total_major_macs": 8248065888848,
+      "gmac_per_audio_second": 0.4240110065061689,
+      "encoder_compression_gmac_per_audio_second": 0.29864340042050547,
+      "predictor_gmac_per_audio_second": 0.10975940457691626,
+      "joiner_gmac_per_audio_second": 0.015608201508747166,
+      "protocol": {
+        "device": "cpu",
+        "dtype": "float32",
+        "batch": 1,
+        "beam": 20,
+        "threads": 4,
+        "interop_threads": 1,
+        "data_workers": 0,
+        "openmp_max_active_levels": 1,
+        "warmup_utterances": 10,
+        "subset": "test-clean"
+      },
+      "runtime": {
+        "python": "/opt/anaconda3/envs/aligner/bin/python",
+        "python_version": "3.12.9",
+        "machine": "arm64",
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "torch": "2.8.0",
+        "torchaudio": "2.8.0",
+        "openmp": {
+          "path": "/opt/anaconda3/envs/aligner/lib/libomp.dylib",
+          "sha256": "ce4985af1eb24c5cf570933a9234a54353c4b649cd1985fbe4300d67be97d76b"
+        },
+        "model_source": "snapshot"
+      },
+      "checkpoint_epoch": 18,
+      "checkpoint_global_step": 43700,
+      "manifest_sha256": "bf66ceccb0216d8c528b3f0a5bae628d40a615cb3cecd936e330edb9c88a77c4",
+      "csv_sha256": "08835651382311f5f52ea5897fbd27387934251fdfd63a2cfc9e7e2987dff91a",
+      "counted_scope": "linear, convolution, attention products, compression, and actual beam-search predictor/joiner matrices",
+      "excluded_scope": "feature extraction, normalization, softmax, activations, comparisons/sorting, memory access",
+      "completed_at_utc": "2026-11-29T01:49:37.739245+00:00",
+      "verified_full_corpus": true
+    }
+  },
+  "updated_at_utc": "2026-11-29T01:49:38.118215+00:00"
+}
