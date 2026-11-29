@@ -2,9 +2,9 @@
 
 ## 2026-11-18 固定步长的后续实验
 
-**固定 4∶1 的宽度对照。** 在原生拼接实现中，每帧投影 32、64、128 维给出 128、256、512 维主干。三者在 30 秒输入上都输出 751 步，计算量分别为 4.336、10.394、27.679 GMAC。11 月 21 日完成投影 64、主干 256 维的全量评测。该配置进入当前论文主图，论文采用下列 8 个工作点。原始 Conformer 的小、中、大模型都采用两层 stride-2 卷积获得 4∶1，宽度分别是 144、256、512，模型深度和头数等也有调整。本文的参照采用帧拼接。Fast Conformer 在输入端使用 8∶1。[Gulati 等，§3.2、表 1](https://www.isca-archive.org/interspeech_2020/gulati20_interspeech.pdf#page=3) · [Rekesh 等，§2](https://arxiv.org/html/2305.05084v4#S2)
+**固定 4∶1 的宽度对照。** 在原生拼接实现中，每帧投影 32、64、128 维给出 128、256、512 维主干。三者在 30 秒输入上都输出 751 步，计算量分别为 4.336、10.394、27.679 GMAC。11 月 21 日完成投影 64、主干 256 维的全量评测。该配置进入 11 月 21 日的论文主图，当时共展示 8 个工作点。原始 Conformer 的小、中、大模型都采用两层 stride-2 卷积获得 4∶1，宽度分别是 144、256、512，模型深度和头数等也有调整。本文的参照采用帧拼接。Fast Conformer 在输入端使用 8∶1。[Gulati 等，§3.2、表 1](https://www.isca-archive.org/interspeech_2020/gulati20_interspeech.pdf#page=3) · [Rekesh 等，§2](https://arxiv.org/html/2305.05084v4#S2)
 
-当前入稿比较涵盖 8 个模型。固定组为 stride 4／128、256、512 维，512 维采用第 31 轮。融合组为 Mel、L1、L5、Mel+L3 和 Mel+L5。若研究问题转向同宽主干下步长本身的影响，再补 stride 8／256 维。正文配对表按各参照的算量上限取最低 PER，或按实测 PER 上限取最低算量。新实验的预算和开发集选点规则见下文。[正文配对表](generated/matched_points.tex) · [全部 8 组读数](generated/operating_points.tex)
+正文配对表采用下列 8 个模型。固定组为 stride 4／128、256、512 维，512 维采用第 31 轮。融合组为 Mel、L1、L5、Mel+L3 和 Mel+L5。若研究问题转向同宽主干下步长本身的影响，再补 stride 8／256 维。正文配对表按各参照的算量上限取最低 PER，或按实测 PER 上限取最低算量。新实验的预算和开发集选点规则见下文。[正文配对表](generated/matched_points.tex) · [全部 8 组读数](generated/operating_points.tex)
 
 ### 2026-11-19 追加 stride 4／256 维
 
@@ -12,7 +12,7 @@
 
 ### stride 4／128 维的低预算对照
 
-当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。线段连接五个已测的融合前沿点。固定组的三个独立标记分别为 stride 4／128 维（6.1289%，4.336 GMAC）、256 维（5.5993%，10.394 GMAC）和 512 维第 31 轮（5.6485%，27.679 GMAC）。[当前结果图](figures/quality_budget_30s.pdf) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
+当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。11 月 29 日加入 D264、D432 和 Mel+L2 后，空心标记对应五个 stride 4 宽度，实线连接六个融合前沿点。点线配对 D264 与 L1、D432 与 L5，对应算量分别相差 1.2% 和 0.7%。[新增三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md)[当前结果图](figures/quality_budget_30s.pdf) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
 
 | 低预算模型 | 整句 PER | 编码器与融合 GMAC／30 秒 | 错误音素数 |
 | --- | ---: | ---: | ---: |

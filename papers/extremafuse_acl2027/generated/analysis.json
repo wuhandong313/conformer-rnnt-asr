@@ -52,6 +52,7 @@
   "seed": 42,
   "interval": "percentile; exploratory, not adjusted for multiple comparisons",
   "observed_frontier": [
+    "P_MEL_L2",
     "P_MEL_L3",
     "E10",
     "E05",
@@ -110,7 +111,64 @@
     "P_L1",
     "E06",
     "P_MEL_L3",
-    "E10"
+    "E10",
+    "S4_D264",
+    "S4_D432",
+    "P_MEL_L2"
+  ],
+  "figure_additions": {
+    "S4_D264": {
+      "checkpoint": "val-none-epoch=18-step=43700.ckpt",
+      "checkpoint_sha256": "1b419aa75d00e0b2f8ae29b7157be73897c3de5aac6905c97d6c1fbb588e98a8",
+      "per_percent": 5.71094522888749,
+      "encoder_compression_gmac_30s": 10.830353424,
+      "sources": {
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/verification.json": "63b83c218d3757884fdfe2ff7bcbff591e153a18a5e494d3ae21f9938f6a1002",
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/attempt_01/result.json": "bc535a7c161569d48739a0fd7011a3ba82ee4993af237d4a463ea3195ea66103",
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/attempt_01/utterances.csv": "08835651382311f5f52ea5897fbd27387934251fdfd63a2cfc9e7e2987dff91a",
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/manifest.json": "bf66ceccb0216d8c528b3f0a5bae628d40a615cb3cecd936e330edb9c88a77c4",
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/config.yaml": "e9a093f1726a7f4d9a76b2dee870c504d4051784720934daaaebdebeb581684b",
+        "artifacts/evaluations/phone69_stride4_dim264_final_local_cpu_20261129/stride4_dim264/fixed_duration_30s.json": "5397671f81b5513e5f8d564ffba3cfa252e485232e6d4378f84f780999423051"
+      }
+    },
+    "S4_D432": {
+      "checkpoint": "val-none-epoch=14-step=34900.ckpt",
+      "checkpoint_sha256": "788ce66ad606aa40355e8f9efe4e88065c952c89b21024a1e8893bb8dd0698fc",
+      "per_percent": 5.425794744554896,
+      "encoder_compression_gmac_30s": 21.537716832,
+      "sources": {
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/verification.json": "8875a4c5ba23fca36c1b7233a4c832fd92ac4402b3bdb66fb05770484529ecd8",
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/attempt_01/result.json": "c57fd35448db83166728c68fa359ffab0d190327259d19e99b605f4adc7300eb",
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/attempt_01/utterances.csv": "8a95df44237e99b4819010a02fb4a249ae09891d3d9b5ccc43a729dc6cc66e58",
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/manifest.json": "48ab80b8b81c5cdde99cc166b8bcb4de084bb93d162ee940e633c9caad8b3b01",
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/config.yaml": "eb65767a0901131f103c737edaa2ca58b29032b72b14e80df0718cb85e639ecd",
+        "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/fixed_duration_30s.json": "5cc62d0c572aa0eed162653f55135337b8d8c7a9bbcf93078c23d1e400e34975"
+      }
+    },
+    "P_MEL_L2": {
+      "checkpoint": "val-none-epoch=49-step=89625.ckpt",
+      "checkpoint_sha256": "76a44cb9495e6d3d10b1c15c42255ac2f1af4229552611df7973b92d62dd86ed",
+      "per_percent": 6.448950656798379,
+      "encoder_compression_gmac_30s": 3.628389712,
+      "sources": {
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/verification.json": "4758251a367fdf530c49dc2ca52b5af12b00604f6760dc99b045a09efbcca672",
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/mel_layer2/attempt_01/result.json": "b3683497a4301db6321265a396823d1b879d0dd91444678b3b75fa240df53393",
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/mel_layer2/attempt_01/utterances.csv": "f497a2b65b26e6efe3bf8611125e3b57bcdc4baedd9b4add519ef9a33a09c0fb",
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/mel_layer2/manifest.json": "17f0730fb2907dbe0ba60312d83f8d60105555fe987c10eaeae6708ce1b1c43b",
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/mel_layer2/config.yaml": "33c77d0ab8e5887f6ff1c4bd3986692f6900c897de2c50ab1ef559f6b1821b04",
+        "artifacts/evaluations/phone69_mel_layer2_final_local_cpu_20261129/mel_layer2/fixed_duration_30s.json": "3f984a9d6efd08911ae4ca705d0197003e8995aef957729e1c0a74d1b03b9a75"
+      }
+    }
+  },
+  "figure_near_compute_pairs": [
+    [
+      "S4_D264",
+      "P_L1"
+    ],
+    [
+      "S4_D432",
+      "E06"
+    ]
   ],
   "matched_table": [
     {

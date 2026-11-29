@@ -22,7 +22,7 @@ OUTPUT = PAPER / "generated"
 sys.path.insert(0, str(ROOT))
 from papers.extremafuse_acl2027.method_figure import make_method_figure
 from scripts.evaluation.analyze_phone69_speech_rate_groups import aggregate
-from scripts.evaluation.theoretical_phone69_macs import encoder_macs, mel_frames, projected_trace
+from scripts.evaluation.theoretical_phone69_macs import encoder_macs, mel_frames, projected_trace, stages
 L3_TRAIN = "D_L3_TRAIN"
 L3_TRAIN_CHECKPOINT = "train-none-epoch=30-step=57500.ckpt"
 NAMES = {
@@ -41,6 +41,15 @@ WIDE_CHECKPOINT = "train-none-epoch=30-step=70700.ckpt"
 TABLE_STRIDES = {NARROW: 4, MID: 4, "E09": 4}
 REPORT_NAMES = {**NAMES, NARROW: "Stride 4 (128)", MID: "Stride 4 (256)",
                 "E09": "Stride 4 (512)"}
+FIGURE_ADDITIONS = (
+    ("phone69_stride4_dim264_final_local_cpu_20261129", "stride4_dim264", "S4_D264",
+     264, "val-none-epoch=18-step=43700.ckpt", ()),
+    ("phone69_stride4_dim432_recheck_local_cpu_20261129", "stride4_dim432", "S4_D432",
+     432, "val-none-epoch=14-step=34900.ckpt", ()),
+    ("phone69_mel_layer2_final_local_cpu_20261129", "mel_layer2", "P_MEL_L2",
+     128, "val-none-epoch=49-step=89625.ckpt", (0, 2)),
+)
+NEAR_COMPUTE_PAIRS = (("S4_D264", "P_L1"), ("S4_D432", "E06"))
 
 
 def sha(path):
@@ -79,19 +88,19 @@ def comparison_rows(selection=None, *, manuscript=False):
             raise ValueError(f"{row['id']}: unexpected checkpoint selection")
     if manuscript:
         verify_l3_training_checkpoint(archived[L3_TRAIN])
-        rows[ids.index("E09")] = verified_stride_4(
+        rows[ids.index("E09")] = verified_evaluation(
             "phone69_stride4_dim512_train_best_local_cpu_20261121",
             "stride4_dim512_train_epoch31", "E09", 512, WIDE_CHECKPOINT,
         )
-        rows.append(verified_stride_4(
+        rows.append(verified_evaluation(
             "phone69_remaining_local_cpu_20261121", "stride4_dim256", MID, 256,
             "val-none-epoch=38-step=72470.ckpt",
         ))
     return rows
 
 
-def verified_stride_4(archive, name, identity, width, checkpoint):
-    """Load a stride-4 point from its independently verified full CPU evaluation."""
+def verified_evaluation(archive, name, identity, width, checkpoint, sites=()):
+    """Recover a fixed-stack or fusion point from its verified full CPU evaluation."""
     root = ROOT / "artifacts/evaluations" / archive
     verification_path = root / "verification.json"
     verification = json.loads(verification_path.read_text())
@@ -108,6 +117,8 @@ def verified_stride_4(archive, name, identity, width, checkpoint):
     theory = json.loads(theory_path.read_text())
     model = yaml.safe_load(config_path.read_text())["model"]
     entry = result["model"]
+    stride = 1 if sites else 4
+    rates = theory["stage_rates"]
     epoch, step = map(int, re.search(r"epoch=(\d+)-step=(\d+)", checkpoint).groups())
     if not (
         verification["complete"] and result["verified_full_corpus"]
@@ -120,11 +131,12 @@ def verified_stride_4(archive, name, identity, width, checkpoint):
         and sha(csv_path) == result["csv_sha256"] == checked["csv_sha256"]
         and sha(manifest_path) == result["manifest_sha256"] == theory["manifest_sha256"]
         and sha(config_path) == manifest["model"]["config_sha256"] == entry["config_sha256"]
-        and model["time_reduction_stride"] == 4 and model["time_reduction_input_dim"] * 4 == width
-        and model["compression"] == {"filter": "none"}
+        and theory["duration_seconds"] == 30 and theory["calibration_utterances"] == 2_620
+        and model["time_reduction_stride"] == stride and model["time_reduction_input_dim"] * stride == width
+        and tuple(sorted(stages(model))) == tuple(r["after_layer"] for r in rates) == sites
     ):
-        raise ValueError(f"{name}: archive differs from the selected stride-4 evaluation")
-    trace = projected_trace(model, mel_frames(30), [])
+        raise ValueError(f"{name}: archive differs from the selected evaluation")
+    trace = projected_trace(model, mel_frames(30), rates)
     parts = encoder_macs(model, trace)
     per = 100 * result["phone_errors"] / result["reference_phones"]
     cost = sum(parts.values()) / 1e9
@@ -141,7 +153,7 @@ def verified_stride_4(archive, name, identity, width, checkpoint):
                                       else "dev-clean validation loss"),
                 utterances=result["utterances"], reference_phones=result["reference_phones"],
                 phone_errors=result["phone_errors"], per_percent=per, encoder_compression_gmac_30s=cost,
-                encoder_compression_gmac_per_audio_s_30s=cost / 30, stage_rates=[], trace_30s=trace,
+                encoder_compression_gmac_per_audio_s_30s=cost / 30, stage_rates=rates, trace_30s=trace,
                 components_macs_30s=parts,
                 actual_beam20_gmac_per_audio_s=dict(
                     encoder_compression=result["encoder_compression_gmac_per_audio_second"],
@@ -384,59 +396,59 @@ def cost_at_error_ceilings(rows, ceilings):
 
 
 def make_figure(rows):
-    """Show observed checkpoints and guide the eye along the fusion frontier."""
+    """Show observed checkpoints, the fusion frontier and two near-compute pairs."""
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42})
     ink, muted, grid = "#213239", "#455a64", "#dbe2e5"
-    fixed_color, fusion_color = "#455766", "#006f70"
-    fig, ax = plt.subplots(figsize=(6.45, 3.14), facecolor="white")
-    ax.set(xlim=(0, 32), ylim=(4.60, 6.36), xticks=range(0, 33, 4),
-           yticks=np.arange(4.75, 6.26, .25))
-    ax.set_xlabel("Encoder + fusion GMAC per 30 s", color=ink)
+    fixed, fusion = "#9a522b", "#006f70"
+    fig, ax = plt.subplots(figsize=(6.55, 3.45), facecolor="white")
+    fig.subplots_adjust(left=.105, right=.985, top=.975, bottom=.32)
+    ax.set(xlim=(0, 30), ylim=(4.64, 6.58), xticks=range(0, 31, 5),
+           yticks=np.arange(4.75, 6.51, .25))
+    ax.set_xlabel("Encoder + fusion GMAC per 30 s", color=ink, labelpad=4)
     ax.set_ylabel("Test-clean phone error rate (%)", color=ink)
-    ax.tick_params(colors=muted, length=2.5, pad=3)
-    ax.grid(axis="y", color=grid, linewidth=.6)
+    ax.tick_params(colors=muted, length=2.5, pad=3, labelsize=8.6)
+    ax.grid(axis="y", color=grid, linewidth=.55)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set(color="#87999f", linewidth=.7)
 
+    models = {r["id"]: r for r in rows}
     edge = frontier([r for r in rows if r["stage_rates"]])
     ax.plot([r[COST] for r in edge], [r[ERROR] for r in edge],
-            color=fusion_color, alpha=.5, linewidth=1, zorder=2)
-    series = [
-        ("Stride 4", "s", fixed_color, "white"),
-        ("One fusion site", "o", fusion_color, fusion_color),
-        ("Two fusion sites", "D", fusion_color, fusion_color),
-    ]
-    for sites, (label, marker, color, fill) in enumerate(series):
-        group = [r for r in rows if len(r["stage_rates"]) == sites and r["id"] != MID]
-        ax.scatter([r[COST] for r in group], [r[ERROR] for r in group],
-                   marker=marker, s=30, facecolors=fill, edgecolors=color,
-                   linewidths=1, zorder=4, label=label)
+            color=fusion, alpha=.70, linewidth=1.3, zorder=2)
+    for fixed_id, fusion_id in NEAR_COMPUTE_PAIRS:
+        a, b = models[fixed_id], models[fusion_id]
+        ax.plot([a[COST], b[COST]], [a[ERROR], b[ERROR]],
+                color="#657580", linestyle=(0, (1.25, 2)), linewidth=1.05, zorder=2)
 
-    for row in rows:
-        key = row["id"]
-        coords = (row[COST], row[ERROR])
-        label = REPORT_NAMES[key]
-        offset = (-7, 0) if key == "E09" else (7, 0)
-        color = ink
-        if key == MID:
-            color = "#9b481c"
-            ax.scatter(*coords, marker="s", s=44, facecolors="#fff1e5",
-                       edgecolors=color, linewidths=1.25, zorder=5)
-            label += f"\n{row[COST]:.3f} GMAC, {row[ERROR]:.3f}% PER"
-            offset = (9, 12)
-        elif key == "E09" and row["checkpoint"] == WIDE_CHECKPOINT:
-            label += f", epoch 31\n{row[COST]:.3f} GMAC, {row[ERROR]:.3f}% PER"
-            offset = (-9, -11)
-        ax.annotate(label, coords,
-                    xytext=offset, textcoords="offset points",
-                    ha="right" if offset[0] < 0 else "left", va="center",
-                    color=color, fontsize=8.5)
-    ax.legend(loc="upper right", ncol=3, facecolor="white", edgecolor="none",
-              framealpha=1, fontsize=8.2, handletextpad=.3, columnspacing=1, labelcolor=ink)
-    fig.tight_layout(pad=.85)
+    families = [
+        ("Stride 4", fixed, "white", [
+            (NARROW, "D128", "s"), (MID, "D256", "o"), ("S4_D264", "D264", "^"),
+            ("S4_D432", "D432", "D"), ("E09", "D512", "v")]),
+        ("ExtremaFuse", fusion, fusion, [
+            ("P_MEL_L2", "Mel+L2", "v"), ("P_MEL_L3", "Mel+L3", "D"),
+            ("E10", "Mel+L5", "s"), ("E05", "Mel", "o"),
+            ("P_L1", "L1", "^"), ("E06", "L5", "*")]),
+    ]
+    if {key for _, _, _, group in families for key, _, _ in group} != models.keys():
+        raise ValueError("The legend must identify every plotted checkpoint")
+    for (family, color, fill, members), y in zip(families, (.131, .052)):
+        handles = []
+        for key, label, marker in members:
+            row = models[key]
+            handle, = ax.plot(row[COST], row[ERROR], linestyle="none", marker=marker,
+                              markersize=8.6 if marker == "*" else 6,
+                              markerfacecolor=fill, markeredgecolor=color,
+                              markeredgewidth=1.15, label=label, zorder=4)
+            handles.append(handle)
+        fig.text(.035, y, family, ha="left", va="center", fontsize=8.7,
+                 fontweight="semibold", color=color)
+        fig.legend(handles=handles, loc="center left", bbox_to_anchor=(.192, y),
+                   frameon=False, ncol=len(handles), borderaxespad=0, borderpad=0,
+                   handlelength=1.0, handletextpad=.38, columnspacing=1.32,
+                   fontsize=8.4, labelcolor=ink)
     return fig
 
 
@@ -452,16 +464,18 @@ def write_rows(name, rows):
 def main():
     data = json.loads(SELECTION.read_text(encoding="utf-8"))
     selected = [r for r in comparison_rows(data, manuscript=True) if r["id"] not in MANUSCRIPT_EXCLUSIONS]
-    all_rows = sorted(selected, key=lambda r: (len(r["stage_rates"]), r["backbone"]))
-    matches = table_matches(all_rows)
+    table_rows = sorted(selected, key=lambda r: (len(r["stage_rates"]), r["backbone"]))
+    additions = [verified_evaluation(*settings) for settings in FIGURE_ADDITIONS]
+    figure_rows = table_rows + additions
+    matches = table_matches(table_rows)
     matched_ids = [(partner["id"], base["id"]) for _, base, partner in matches]
     pair_ids = dict.fromkeys(PAIRS + matched_ids)
-    pairs, n = trials(all_rows, pair_ids)
-    edge = frontier(all_rows)
+    pairs, n = trials(figure_rows, pair_ids)
+    edge = frontier(figure_rows)
     OUTPUT.mkdir(exist_ok=True)
     matched_table = write_matched_points(matches, pairs)
     summary, decode = [], []
-    for x in all_rows:
+    for x in table_rows:
         i = x["id"]
         key = REPORT_NAMES[i]
         if i in ("E05", "P_MEL_L3"):
@@ -482,25 +496,29 @@ def main():
     write_rows("paired_per.tex", [f"{REPORT_NAMES[p['a']]} / {REPORT_NAMES[p['b']]} & "
                                   f"${p['delta_pp']:+.3f}$ & "
                                   f"$[{p['lo']:+.3f}, {p['hi']:+.3f}]$" + r" \\" for p in pairs])
-    groups, lengths = corpus_analyses(all_rows)
+    groups, lengths = corpus_analyses(table_rows)
     record = dict(selection=str(SELECTION.relative_to(ROOT)), sha256=sha(SELECTION),
                   manuscript_exclusions=sorted(MANUSCRIPT_EXCLUSIONS),
                   stride4_references={r["id"]: {k: r[k] for k in ("checkpoint", "checkpoint_sha256", "sources")}
-                                      for r in all_rows if r["id"] in TABLE_STRIDES},
+                                      for r in table_rows if r["id"] in TABLE_STRIDES},
                   paired_unit="speaker", speakers=n, draws=10_000, seed=42,
                   interval="percentile; exploratory, not adjusted for multiple comparisons",
                   observed_frontier=[r["id"] for r in edge], contrasts=pairs,
-                  figure_points=[r["id"] for r in all_rows],
+                  figure_points=[r["id"] for r in figure_rows],
+                  figure_additions={r["id"]: {k: r[k] for k in
+                                    ("checkpoint", "checkpoint_sha256", ERROR, COST, "sources")}
+                                    for r in additions},
+                  figure_near_compute_pairs=NEAR_COMPUTE_PAIRS,
                   matched_table=matched_table,
                   natural_rate_groups=groups, front_end_at_equal_input_length=lengths)
     (OUTPUT / "analysis.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    figure = make_figure(all_rows)
+    figure = make_figure(figure_rows)
     figures = PAPER / "figures"
     figure.savefig(figures / "quality_budget_30s.pdf",
                    metadata={"Creator": "Matplotlib", "CreationDate": None, "ModDate": None})
     figure.savefig(figures / "quality_budget_30s.png", dpi=360, facecolor="white")
     plt.close(figure)
-    make_method_figure(next(x for x in all_rows if x["id"] == "E10"), PAPER / "figures")
+    make_method_figure(next(x for x in table_rows if x["id"] == "E10"), PAPER / "figures")
 
 
 if __name__ == "__main__":
