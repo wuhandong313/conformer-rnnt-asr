@@ -119,18 +119,15 @@
   ],
   "figure_points": [
     "E01",
-    "S4_D256",
     "S4_D264",
     "S4_D432",
     "E09",
-    "E05",
     "P_L1",
     "E06",
-    "P_MEL_L2",
     "P_MEL_L3",
     "E10"
   ],
-  "figure_additions": {
+  "verified_additions": {
     "S4_D264": {
       "checkpoint": "val-none-epoch=18-step=43700.ckpt",
       "checkpoint_sha256": "1b419aa75d00e0b2f8ae29b7157be73897c3de5aac6905c97d6c1fbb588e98a8",

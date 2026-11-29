@@ -1,6 +1,6 @@
 # ExtremaFuse · ACL 2027 长文初稿
 
-[当前英文稿 LaTeX 源文件](main.tex) · [11 组结果主图](figures/quality_budget_30s.pdf) · [十档删除率及完整计数](../../artifacts/research/phone69_deletion_deciles_20261129/REPORT.md)
+[当前英文稿 LaTeX 源文件](main.tex) · [8 点结果主图](figures/quality_budget_30s.pdf) · [十档删除率及完整计数](../../artifacts/research/phone69_deletion_deciles_20261129/REPORT.md)
 
 本次修订以 LaTeX 源稿为准。以下为此前导出的版本。[PDF 快照](main.pdf) · [Word 快照](ExtremaFuse.docx)
 
@@ -9,8 +9,8 @@
 ## 近期 ACL 论文如何影响本稿
 
 - Xiang 等在大型语音语言模型中按相邻表示的相似性进行池化。引言引用这项工作，引出声学编码器能否从 Mel 输入开始选点，并保留识别单个音素所需的信息。两项研究使用的任务和指标不同。[Xiang 等，Findings of ACL 2026](https://aclanthology.org/2026.findings-acl.742/)
-- Ji 等研究视觉 token 在不同层的裁剪配置，按预算与实测前沿核对结果。本文对每个已训练的放置方案逐层计数。主图按算量连接六个融合工作点，用空心符号标出五个 stride 4 宽度。点线连接算量接近的 D264 与 L1、D432 与 L5。[Ji 等，ACL 2026](https://aclanthology.org/2026.acl-long.420/)
-- Liao 等发现简单图像降采样在多项基准上能超过复杂压缩。对应到本文，主图纳入 128、256、264、432 和 512 维 stride 4，并保留逐句输出长度完全一致的均匀池化对照。前者检验完整识别器，后者检验训练好的模型对汇聚规则有多敏感。[Liao 等，ACL 2026](https://aclanthology.org/2026.acl-long.195/)
+- Ji 等研究视觉 token 在不同层的裁剪配置，按预算与实测前沿核对结果。本文对每个已训练的放置方案逐层计数。主图按算量连接 Mel+L3、Mel+L5、L1 和 L5，用空心符号标出四个 stride 4 宽度。点线连接算量接近的 D264 与 L1、D432 与 L5。[Ji 等，ACL 2026](https://aclanthology.org/2026.acl-long.420/)
+- Liao 等发现简单图像降采样在多项基准上能超过复杂压缩。本文用 128、264、432 和 512 维 stride 4 作为主图参照，比较完整识别器。逐句输出长度匹配的均匀池化对照检验冻结模型对汇聚规则的敏感性。[Liao 等，ACL 2026](https://aclanthology.org/2026.acl-long.195/)
 
 ## 摘要和引言之后的叙述方向
 
@@ -34,7 +34,7 @@
 - **早期 MFA 选点实验。** 归档保留原项目 `emformer_rnnt_copy/coverage_results` 的逐句与汇总 CSV。正文使用 `NoFilter / Hanning` 组。第一层 512 维表示的相邻帧 ℓ₁ 距离决定峰谷中心，每个中心从其时间戳起计 20 毫秒，在所属音素末尾截断。每句统计覆盖时长达到阈值的带标签音素区间比例，再对 100 句取等权平均。当前余弦选点与逐句等数量的均匀选点，仍需在同一组音素区间上比较。[逐句记录](../../artifacts/research/phone_coverage_mfa_pilot_20260520/coverage_per_sample.csv) · [原始汇总](../../artifacts/research/phone_coverage_mfa_pilot_20260520/coverage_aggregate.csv)
 - **同输入长度核验。** 从 L1 的全量逐句归档读取原始 Mel 帧数（`input_mel_frames`），按 UID 对齐宽 stride 4 和 Mel-only 的首层输入步数。逐句核对宽 stride 4 的步数等于原始帧数除以 4 向上取整。示例选择出现次数最多的输入帧数，记录中保留了该组全部 11 个输出步数。[复核数据及统计](generated/analysis.json)
 - **自然语速两端的选点密度。** 用固定语速档的 UID 对齐 Mel 的逐句记录。将档内 `output_steps` 总数除以同档录音总秒数，D1 和 D10 分别得到每秒 39.57 和 39.08 个中心。[语速分档](../../speech_rate_analysis/deciles) · [Mel 输出步数](../../artifacts/research/phone69_460h_compute_20261108/full/E05.json) · [档内音频总秒数](../../artifacts/research/phone69_retained_rate_groups_20261122/groups.csv)
-- **数据入口。** 图 1、附录配置、真实解码成本和语速表使用同一组 11 个配置。D264、D432 和 Mel+L2 采用 11 月 29 日的验证最佳权重。生成器校验归档哈希、逐句参考转写、检查点标识和错误总数。[三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前分析和入稿 ID](generated/analysis.json)
+- **数据入口。** 图 1 使用 8 个配置，附录配置、真实解码成本和语速表汇总 11 个配置。D264、D432 和 Mel+L2 采用 11 月 29 日的验证最佳权重。生成器校验归档哈希、逐句参考转写、检查点标识和错误总数。[三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前分析和绘图 ID](generated/analysis.json)
 - **固定输入。** 每个融合位置的保留率由全部 2,620 句的输出帧数之和除以该位置输入帧数之和。按网络顺序传播 3,001 帧并逐层计数。权重预测的两层线性运算、相邻帧点积和加权求和计入 30 秒成本。[计数协议](../../docs/phone69_fixed_duration_macs.md)
 - **真实解码：** 用整句 FP32、batch 1、beam 20 的实际计数，分别给 encoder＋fusion、predictor、joiner、总量。说明是每个真实音频秒的主要 MAC，不把它当固定输入理论值、设备耗时或速度倍数。
 - **配对与分组：** [生成脚本](build_current_results.py)校验预测文件哈希、全部 UID、参考转写和错误数；按说话人配对重采样 10,000 次（种子 42）。同一脚本复用冻结语速十等分的成员，校验三组重新合并后复现整集错误数与实际 MAC。[配对区间及三组完整计数](generated/analysis.json)可独立核查。窗口与冻结替换数值来自[100 句 / 37 人机制诊断](../../artifacts/research/phone69_460h_summary_20261107/mel_layer5_interpretability_20261107.json)。

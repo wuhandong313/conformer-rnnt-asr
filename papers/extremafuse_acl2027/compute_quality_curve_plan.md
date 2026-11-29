@@ -12,7 +12,7 @@
 
 ### stride 4／128 维的低预算对照
 
-当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。11 月 29 日加入 D264、D432 和 Mel+L2 后，空心标记对应五个 stride 4 宽度，实线连接六个融合前沿点。点线配对 D264 与 L1、D432 与 L5，对应算量分别相差 1.2% 和 0.7%。[新增三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md)[当前结果图](figures/quality_budget_30s.pdf) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
+当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。空心标记对应 stride 4 的 D128、D264、D432 和 D512。实线连接 Mel+L3、Mel+L5、L1 和 L5。点线配对 D264 与 L1、D432 与 L5，对应算量分别相差 1.2% 和 0.7%。[当前结果图](figures/quality_budget_30s.pdf) · [11 月 29 日全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
 
 | 低预算模型 | 整句 PER | 编码器与融合 GMAC／30 秒 | 错误音素数 |
 | --- | ---: | ---: | ---: |

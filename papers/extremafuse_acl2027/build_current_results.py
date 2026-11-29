@@ -44,13 +44,21 @@ TABLE_STRIDES = {NARROW: 4, MID: 4, "E09": 4}
 REPORT_NAMES = {**NAMES, NARROW: "Stride 4 (128)", MID: "Stride 4 (256)",
                 "S4_D264": "Stride 4 (264)", "S4_D432": "Stride 4 (432)",
                 "E09": "Stride 4 (512)", "P_MEL_L2": "Mel+L2"}
-FIGURE_ADDITIONS = (
+TABLE_ADDITIONS = (
     ("phone69_stride4_dim264_final_local_cpu_20261129", "stride4_dim264", "S4_D264",
      264, "val-none-epoch=18-step=43700.ckpt", ()),
     ("phone69_stride4_dim432_recheck_local_cpu_20261129", "stride4_dim432", "S4_D432",
      432, "val-none-epoch=14-step=34900.ckpt", ()),
     ("phone69_mel_layer2_final_local_cpu_20261129", "mel_layer2", "P_MEL_L2",
      128, "val-none-epoch=49-step=89625.ckpt", (0, 2)),
+)
+FIXED_FIGURE_MARKERS = (
+    (NARROW, "D128", "s"), ("S4_D264", "D264", "^"),
+    ("S4_D432", "D432", "D"), ("E09", "D512", "v"),
+)
+FUSION_FIGURE_MARKERS = (
+    ("P_MEL_L3", "Mel+L3", "D"), ("E10", "Mel+L5", "s"),
+    ("P_L1", "L1", "^"), ("E06", "L5", "*"),
 )
 NEAR_COMPUTE_PAIRS = (("S4_D264", "P_L1"), ("S4_D432", "E06"))
 
@@ -399,14 +407,14 @@ def cost_at_error_ceilings(rows, ceilings):
 
 
 def make_figure(rows):
-    """Show observed checkpoints, the fusion frontier and two near-compute pairs."""
+    """Show the selected checkpoints and connect the selected fusion points by cost."""
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42})
     ink, muted, grid = "#213239", "#455a64", "#dbe2e5"
     fixed, fusion = "#9a522b", "#006f70"
     fig, ax = plt.subplots(figsize=(6.55, 3.45), facecolor="white")
     fig.subplots_adjust(left=.105, right=.985, top=.975, bottom=.32)
-    ax.set(xlim=(0, 30), ylim=(4.64, 6.58), xticks=range(0, 31, 5),
-           yticks=np.arange(4.75, 6.51, .25))
+    ax.set(xlim=(0, 30), ylim=(4.64, 6.30), xticks=range(0, 31, 5),
+           yticks=np.arange(4.75, 6.26, .25))
     ax.set_xlabel("Encoder + fusion GMAC per 30 s", color=ink, labelpad=4)
     ax.set_ylabel("Test-clean phone error rate (%)", color=ink)
     ax.tick_params(colors=muted, length=2.5, pad=3, labelsize=8.6)
@@ -426,15 +434,10 @@ def make_figure(rows):
         ax.plot([a[COST], b[COST]], [a[ERROR], b[ERROR]],
                 color="#657580", linestyle=(0, (1.25, 2)), linewidth=1.05, zorder=2)
 
-    families = [
-        ("Stride 4", fixed, "white", [
-            (NARROW, "D128", "s"), (MID, "D256", "o"), ("S4_D264", "D264", "^"),
-            ("S4_D432", "D432", "D"), ("E09", "D512", "v")]),
-        ("ExtremaFuse", fusion, fusion, [
-            ("P_MEL_L2", "Mel+L2", "v"), ("P_MEL_L3", "Mel+L3", "D"),
-            ("E10", "Mel+L5", "s"), ("E05", "Mel", "o"),
-            ("P_L1", "L1", "^"), ("E06", "L5", "*")]),
-    ]
+    families = (
+        ("Stride 4", fixed, "white", FIXED_FIGURE_MARKERS),
+        ("ExtremaFuse", fusion, fusion, FUSION_FIGURE_MARKERS),
+    )
     if {key for _, _, _, group in families for key, _, _ in group} != models.keys():
         raise ValueError("The legend must identify every plotted checkpoint")
     for (family, color, fill, members), y in zip(families, (.131, .052)):
@@ -495,10 +498,12 @@ def write_deletion_rows(models):
 def main():
     data = json.loads(SELECTION.read_text(encoding="utf-8"))
     selected = [r for r in comparison_rows(data, manuscript=True) if r["id"] not in MANUSCRIPT_EXCLUSIONS]
-    additions = [verified_evaluation(*settings) for settings in FIGURE_ADDITIONS]
+    additions = [verified_evaluation(*settings) for settings in TABLE_ADDITIONS]
     table_rows = sorted(selected + additions, key=lambda r: (
         len(r["stage_rates"]), r["backbone"], [stage["after_layer"] for stage in r["stage_rates"]]
     ))
+    figure_ids = {key for key, _, _ in FIXED_FIGURE_MARKERS + FUSION_FIGURE_MARKERS}
+    figure_rows = [row for row in table_rows if row["id"] in figure_ids]
     matches = table_matches(table_rows)
     matched_ids = [(partner["id"], base["id"]) for _, base, partner in matches]
     pair_ids = dict.fromkeys(PAIRS + matched_ids)
@@ -538,17 +543,17 @@ def main():
                   paired_unit="speaker", speakers=n, draws=10_000, seed=42,
                   interval="percentile; exploratory, not adjusted for multiple comparisons",
                   observed_frontier=[r["id"] for r in edge], contrasts=pairs,
-                  figure_points=[r["id"] for r in table_rows],
-                  figure_additions={r["id"]: {k: r[k] for k in
-                                    ("checkpoint", "checkpoint_sha256", ERROR, COST, "sources")}
-                                    for r in additions},
+                  figure_points=[r["id"] for r in figure_rows],
+                  verified_additions={r["id"]: {k: r[k] for k in
+                                      ("checkpoint", "checkpoint_sha256", ERROR, COST, "sources")}
+                                      for r in additions},
                   figure_near_compute_pairs=NEAR_COMPUTE_PAIRS,
                   matched_table=matched_table,
                   deletion_deciles=dict(path=str(DELETION_ANALYSIS.relative_to(ROOT)),
                                         sha256=sha(DELETION_ANALYSIS)),
                   natural_rate_groups=groups, front_end_at_equal_input_length=lengths)
     (OUTPUT / "analysis.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    figure = make_figure(table_rows)
+    figure = make_figure(figure_rows)
     figures = PAPER / "figures"
     figure.savefig(figures / "quality_budget_30s.pdf",
                    metadata={"Creator": "Matplotlib", "CreationDate": None, "ModDate": None})
