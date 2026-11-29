@@ -1,0 +1,54 @@
+{
+  "duration_seconds": 30,
+  "method": "pooled observed stage retention and fixed-length structure",
+  "calibration_utterances": 2620,
+  "stage_rates": [
+    {
+      "after_layer": 4,
+      "input_frames": 1947238,
+      "output_frames": 787817,
+      "retention": 0.4045817717197384,
+      "reduction": 0.5954182282802616,
+      "utterance_ratio_mean": 0.4046271877003249,
+      "utterance_ratio_std": 0.013417609655518793,
+      "utterances": 2620
+    }
+  ],
+  "trace": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      3001,
+      3001,
+      3001,
+      1214,
+      1214,
+      1214,
+      1214,
+      1214,
+      1214
+    ],
+    "output_frames": 1214,
+    "stages": [
+      {
+        "after_layer": 4,
+        "input_frames": 3001,
+        "output_frames": 1214
+      }
+    ]
+  },
+  "components_macs": {
+    "encoder_weights": 7344870400,
+    "attention_products": 11485895680,
+    "projections": 70510592,
+    "fusion_mlp": 25056960,
+    "detector_dots": 384000,
+    "fusion_weighted_sum": 776960
+  },
+  "encoder_compression_gmac": 18.927494592,
+  "encoder_compression_gmac_per_audio_s": 0.6309164864,
+  "actual_beam20_macs": null,
+  "checkpoint_sha256": "8b17b7b25c36864a503d9e58a7ac231bed0a1a179c8c01b826d8825751d2ef76",
+  "manifest_sha256": "7eaa1cf75b32bf7913d39b00387041a4fbf209ae8163697acfef9e31763cf107",
+  "theoretical_counter_sha256": "8774a7f7f0199ac1614543270eb2b381403d2d056d92a36f8fa5a1fde6f8c017"
+}
