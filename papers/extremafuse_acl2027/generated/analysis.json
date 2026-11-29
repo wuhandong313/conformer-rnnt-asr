@@ -61,6 +61,20 @@
   ],
   "contrasts": [
     {
+      "a": "P_L1",
+      "b": "S4_D264",
+      "delta_pp": -0.2586986768805912,
+      "lo": -0.3941689221354312,
+      "hi": -0.12488454881868429
+    },
+    {
+      "a": "E06",
+      "b": "S4_D432",
+      "delta_pp": -0.6448950656798379,
+      "lo": -0.7960029082554575,
+      "hi": -0.4989252046421118
+    },
+    {
       "a": "E05",
       "b": "E09",
       "delta_pp": -0.0703618078223285,
@@ -106,15 +120,15 @@
   "figure_points": [
     "E01",
     "S4_D256",
+    "S4_D264",
+    "S4_D432",
     "E09",
     "E05",
     "P_L1",
     "E06",
+    "P_MEL_L2",
     "P_MEL_L3",
-    "E10",
-    "S4_D264",
-    "S4_D432",
-    "P_MEL_L2"
+    "E10"
   ],
   "figure_additions": {
     "S4_D264": {
@@ -238,6 +252,10 @@
       "change_gmac_percent": -70.68281776131839
     }
   ],
+  "deletion_deciles": {
+    "path": "artifacts/research/phone69_deletion_deciles_20261129/results.json",
+    "sha256": "de2db8ef25c7295851b56f32156ff2f9ea4ce51de1e159bb4657772b9117dc91"
+  },
   "natural_rate_groups": {
     "E01": {
       "slow": {
@@ -379,6 +397,148 @@
         "encoder_compression_gmac_per_audio_second": 0.28434334008709894,
         "predictor_gmac_per_audio_second": 0.11876336122848695,
         "joiner_gmac_per_audio_second": 0.016155771669434535
+      }
+    },
+    "S4_D264": {
+      "slow": {
+        "utterances": 786,
+        "speakers": 39,
+        "reference_phones": 36624,
+        "phone_errors": 2032,
+        "audio_seconds": 4851.1051875,
+        "corpus_PER": 0.05548274355613805,
+        "components_macs": {
+          "encoder_weights": 1261905321600,
+          "attention_products": 167791968960,
+          "projections": 10790920800,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 492093112320,
+          "joiner": 73244236800
+        },
+        "total_major_macs": 2005825560480,
+        "total_gmac_per_audio_second": 0.41347805973131146,
+        "encoder_compression_gmac_per_audio_second": 0.2969402137623717,
+        "predictor_gmac_per_audio_second": 0.10143938201711071,
+        "joiner_gmac_per_audio_second": 0.015098463951829122
+      },
+      "middle": {
+        "utterances": 1048,
+        "speakers": 40,
+        "reference_phones": 83207,
+        "phone_errors": 4575,
+        "audio_seconds": 8558.8204375,
+        "corpus_PER": 0.05498335476582499,
+        "components_macs": {
+          "encoder_weights": 2224413964080,
+          "attention_products": 331178057760,
+          "projections": 19024187424,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 934847152128,
+          "joiner": 133328007680
+        },
+        "total_major_macs": 3642791369072,
+        "total_gmac_per_audio_second": 0.4256183893181484,
+        "encoder_compression_gmac_per_audio_second": 0.30081437367040215,
+        "predictor_gmac_per_audio_second": 0.10922616719846333,
+        "joiner_gmac_per_audio_second": 0.01557784844928288
+      },
+      "fast": {
+        "utterances": 786,
+        "speakers": 36,
+        "reference_phones": 69192,
+        "phone_errors": 4188,
+        "audio_seconds": 6042.555,
+        "corpus_PER": 0.06052722858133888,
+        "components_macs": {
+          "encoder_weights": 1570642920000,
+          "attention_products": 210175120320,
+          "projections": 13432499520,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 708152426496,
+          "joiner": 97045992960
+        },
+        "total_major_macs": 2599448959296,
+        "total_gmac_per_audio_second": 0.43019036803074195,
+        "encoder_compression_gmac_per_audio_second": 0.2969357399047257,
+        "predictor_gmac_per_audio_second": 0.11719420452043879,
+        "joiner_gmac_per_audio_second": 0.016060423605577443
+      }
+    },
+    "S4_D432": {
+      "slow": {
+        "utterances": 786,
+        "speakers": 39,
+        "reference_phones": 36624,
+        "phone_errors": 1927,
+        "audio_seconds": 4851.1051875,
+        "corpus_PER": 0.05261577107907383,
+        "components_macs": {
+          "encoder_weights": 2683312531200,
+          "attention_products": 274568676480,
+          "projections": 17657870400,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 505486245888,
+          "joiner": 74058055680
+        },
+        "total_major_macs": 3555083379648,
+        "total_gmac_per_audio_second": 0.7328398874566766,
+        "encoder_compression_gmac_per_audio_second": 0.6133734402929807,
+        "predictor_gmac_per_audio_second": 0.10420022373262547,
+        "joiner_gmac_per_audio_second": 0.015266223431070468
+      },
+      "middle": {
+        "utterances": 1048,
+        "speakers": 40,
+        "reference_phones": 83207,
+        "phone_errors": 4285,
+        "audio_seconds": 8558.8204375,
+        "corpus_PER": 0.051498071075750836,
+        "components_macs": {
+          "encoder_weights": 4729988662560,
+          "attention_products": 541927730880,
+          "projections": 31130488512,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 953280331776,
+          "joiner": 134448079360
+        },
+        "total_major_macs": 6390775293088,
+        "total_gmac_per_audio_second": 0.7466887919610009,
+        "encoder_compression_gmac_per_audio_second": 0.6196002031678328,
+        "predictor_gmac_per_audio_second": 0.11137987281509666,
+        "joiner_gmac_per_audio_second": 0.015708715978071365
+      },
+      "fast": {
+        "utterances": 786,
+        "speakers": 36,
+        "reference_phones": 69192,
+        "phone_errors": 4044,
+        "audio_seconds": 6042.555,
+        "corpus_PER": 0.058446063128685395,
+        "components_macs": {
+          "encoder_weights": 3339811440000,
+          "attention_products": 343922924160,
+          "projections": 21980453760,
+          "fusion_mlp": 0,
+          "detector_dots": 0,
+          "fusion_weighted_sum": 0,
+          "predictor": 719784640512,
+          "joiner": 97752811520
+        },
+        "total_major_macs": 4523252269952,
+        "total_gmac_per_audio_second": 0.7485661727451385,
+        "encoder_compression_gmac_per_audio_second": 0.6132695222335585,
+        "predictor_gmac_per_audio_second": 0.11911925344692767,
+        "joiner_gmac_per_audio_second": 0.016177397064652287
       }
     },
     "E09": {
@@ -663,6 +823,77 @@
         "encoder_compression_gmac_per_audio_second": 0.424298815589101,
         "predictor_gmac_per_audio_second": 0.18056756874269245,
         "joiner_gmac_per_audio_second": 0.025057854341416833
+      }
+    },
+    "P_MEL_L2": {
+      "slow": {
+        "utterances": 786,
+        "speakers": 39,
+        "reference_phones": 36624,
+        "phone_errors": 2408,
+        "audio_seconds": 4851.1051875,
+        "corpus_PER": 0.06574923547400612,
+        "components_macs": {
+          "encoder_weights": 384708531200,
+          "attention_products": 68245712896,
+          "projections": 4532076544,
+          "fusion_mlp": 4107201120,
+          "detector_dots": 63321232,
+          "fusion_weighted_sum": 126997120,
+          "predictor": 398417854464,
+          "joiner": 51948503040
+        },
+        "total_major_macs": 912150197616,
+        "total_gmac_per_audio_second": 0.1880293587462022,
+        "encoder_compression_gmac_per_audio_second": 0.09519147127584317,
+        "predictor_gmac_per_audio_second": 0.08212929612217361,
+        "joiner_gmac_per_audio_second": 0.010708591348185439
+      },
+      "middle": {
+        "utterances": 1048,
+        "speakers": 40,
+        "reference_phones": 83207,
+        "phone_errors": 5035,
+        "audio_seconds": 8558.8204375,
+        "corpus_PER": 0.06051173579145985,
+        "components_macs": {
+          "encoder_weights": 678035724800,
+          "attention_products": 132975425536,
+          "projections": 7981658112,
+          "fusion_mlp": 7216054080,
+          "detector_dots": 111348112,
+          "fusion_weighted_sum": 223128160,
+          "predictor": 749100662784,
+          "joiner": 94789667840
+        },
+        "total_major_macs": 1670433669424,
+        "total_gmac_per_audio_second": 0.19517101470023684,
+        "encoder_compression_gmac_per_audio_second": 0.09657210883623003,
+        "predictor_gmac_per_audio_second": 0.08752382039724267,
+        "joiner_gmac_per_audio_second": 0.011075085466764122
+      },
+      "fast": {
+        "utterances": 786,
+        "speakers": 36,
+        "reference_phones": 69192,
+        "phone_errors": 4747,
+        "audio_seconds": 6042.555,
+        "corpus_PER": 0.06860619724823679,
+        "components_macs": {
+          "encoder_weights": 479963366400,
+          "attention_products": 84386888704,
+          "projections": 5646712832,
+          "fusion_mlp": 5095523040,
+          "detector_dots": 78478336,
+          "fusion_weighted_sum": 157560960,
+          "predictor": 569047449600,
+          "joiner": 69583539200
+        },
+        "total_major_macs": 1213959519072,
+        "total_gmac_per_audio_second": 0.200901691266691,
+        "encoder_compression_gmac_per_audio_second": 0.09521279165386165,
+        "predictor_gmac_per_audio_second": 0.0941733173467184,
+        "joiner_gmac_per_audio_second": 0.011515582266110942
       }
     },
     "P_MEL_L3": {

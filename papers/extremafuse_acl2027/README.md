@@ -1,6 +1,8 @@
 # ExtremaFuse · ACL 2027 长文初稿
 
-[当前英文稿 LaTeX 源文件](main.tex) · [11 组结果主图](figures/quality_budget_30s.pdf) · [整稿 PDF](main.pdf) · [可编辑 Word 稿](ExtremaFuse.docx)
+[当前英文稿 LaTeX 源文件](main.tex) · [11 组结果主图](figures/quality_budget_30s.pdf) · [十档删除率及完整计数](../../artifacts/research/phone69_deletion_deciles_20261129/REPORT.md)
+
+本次修订以 LaTeX 源稿为准。以下为此前导出的版本。[PDF 快照](main.pdf) · [Word 快照](ExtremaFuse.docx)
 
 本文研究离线语音识别中，按相邻帧的声学变化选点并融合，能否以更少的计算达到固定步长堆叠的识别表现，或在其计算预算内降低识别误差。融合次数和所在层可按预算配置。实验使用 460 小时 LibriSpeech 训练数据，在 2,620 条完整 test-clean 录音上报告区分元音重音的语料级 PER。
 
@@ -14,8 +16,8 @@
 
 1. **方法先讲两个决定。** 相邻帧余弦距离的峰谷决定在哪里输出，五帧窗口的学习权重决定每个输出保留哪些邻帧的信息。用一张图沿 Mel 输入和编码器隐层走一遍，让读者看到重叠窗口以及各层实际接收的序列。[方法图](figures/extremafuse_network.pdf)
 2. **实验先约定怎样比较。** 对同一批 test-clean 录音整句解码，报告语料级 PER。比较放置深度时，以同一个 30 秒参考输入逐层估算编码器和融合的主要 MAC。比较完整系统时，以实际音频时长归一化 beam-20 解码的编码器与融合、预测器、联合网络计数。区分参考输入的估算与全语料计数。[固定时长表](generated/operating_points.tex) · [解码分项](generated/actual_decode.tex)
-3. **主结果从 512 维 stride 4 出发。** 以其观测 PER 为上限，Mel 单次融合所需的估算 MAC 最少。以其算量为上限，L5 单次融合的观测 PER 最低。接着比较 Mel、Mel+L5 和 Mel+L3，量化第二次融合的效果，并解释为何 Mel+L3 能进入同宽 128 维堆叠的预算。[主图](figures/quality_budget_30s.pdf) · [预算比较](generated/matched_points.tex) · [配对区间](generated/paired_per.tex)
-4. **分析先看语速，再解释选点。** 用同一批自然录音比较慢、中、快三组，并分解最快一档的删除、替换和插入。再用两处融合的权重和逐句等长的冻结池化对照解释邻帧怎样参与输出。MFA 对齐结果单列为早期选点器的音素覆盖实验。[自然语速十档分析](../../artifacts/research/phone69_retained_rate_groups_20261122/DECILE_ANALYSIS.md) · [窗口与权重记录](../../artifacts/research/phone69_460h_summary_20261107/mel_layer5_interpretability_20261107.json)
+3. **用近预算和同宽对照检验方法。** L5 和 D432 的参考算量相差 0.7%，PER 分别为 4.781% 和 5.426%。Mel+L3 进入同宽 128 维堆叠的预算。逐步提前第二处融合的位置可以继续降低算量，Mel+L2 给出这组方案的最低预算点。[主图](figures/quality_budget_30s.pdf) · [预算比较](generated/matched_points.tex) · [配对区间](generated/paired_per.tex)
+4. **分析语速与错误构成。** 十档均按组内总参考音素数报告删除率。L5 在最快档的删除数为 261，D432 为 519。窗口权重与逐句等输出长度的池化对照用于分析邻帧怎样参与输出。MFA 对齐记录早期选点器的音素覆盖。[十档删除率](generated/deletion_rates.tex) · [窗口与权重记录](../../artifacts/research/phone69_460h_summary_20261107/mel_layer5_interpretability_20261107.json)
 
 ## 支撑主张的对照
 
@@ -25,18 +27,18 @@
 | 达到参照的实测 PER 需要多少算量？ | 128 维 stride 4 对应的最低算量融合点是 Mel+L3，低 3.7%。256 和 512 维 stride 4 对应的最低算量融合点均为 Mel。 | 低预算对照的主干同为 128 维。其余两组使用各参照的观测 PER 上限，主干宽度也有差异。[配对表](generated/matched_points.tex) |
 | 再做一次融合能省多少算量？ | Mel → Mel+L5 的 30 秒编码器与融合算量减少 35.1%，观测 PER 增加 0.110 个百分点。第二处由 L5 移至 L3，算量再降 20.8%，PER 增加 0.332 个百分点。 | 三个独立训练的 128 维系统分别给出一个可选预算。换用整集 beam-20 计数，每音频秒的总 GMAC 依次为 0.3821、0.2325 和 0.2087。[固定时长表](generated/operating_points.tex) · [解码分项](generated/actual_decode.tex) |
 
-配对表的固定组采用 stride 4／128、256、512 维，512 维对应第 31 轮。融合组包括单阶段 Mel、L1、L5，以及双阶段 Mel+L3、Mel+L5。[256 维全量评测](../../artifacts/evaluations/phone69_remaining_local_cpu_20261121/REPORT.md) · [512 维检查点对照](../../artifacts/evaluations/phone69_stride4_dim512_train_best_local_cpu_20261121/REPORT.md) · [60 秒成本表](compute_quality_curve_plan.md)
+预算配对覆盖 stride 4 的 128、256、512 维，512 维对应第 31 轮。D264 对 L1、D432 对 L5 的近算量配对另报 PER 区间。[256 维全量评测](../../artifacts/evaluations/phone69_remaining_local_cpu_20261121/REPORT.md) · [512 维检查点对照](../../artifacts/evaluations/phone69_stride4_dim512_train_best_local_cpu_20261121/REPORT.md) · [60 秒成本表](compute_quality_curve_plan.md)
 
 ## 读数与复现
 
 - **早期 MFA 选点实验。** 归档保留原项目 `emformer_rnnt_copy/coverage_results` 的逐句与汇总 CSV。正文使用 `NoFilter / Hanning` 组。第一层 512 维表示的相邻帧 ℓ₁ 距离决定峰谷中心，每个中心从其时间戳起计 20 毫秒，在所属音素末尾截断。每句统计覆盖时长达到阈值的带标签音素区间比例，再对 100 句取等权平均。当前余弦选点与逐句等数量的均匀选点，仍需在同一组音素区间上比较。[逐句记录](../../artifacts/research/phone_coverage_mfa_pilot_20260520/coverage_per_sample.csv) · [原始汇总](../../artifacts/research/phone_coverage_mfa_pilot_20260520/coverage_aggregate.csv)
 - **同输入长度核验。** 从 L1 的全量逐句归档读取原始 Mel 帧数（`input_mel_frames`），按 UID 对齐宽 stride 4 和 Mel-only 的首层输入步数。逐句核对宽 stride 4 的步数等于原始帧数除以 4 向上取整。示例选择出现次数最多的输入帧数，记录中保留了该组全部 11 个输出步数。[复核数据及统计](generated/analysis.json)
 - **自然语速两端的选点密度。** 用固定语速档的 UID 对齐 Mel 的逐句记录。将档内 `output_steps` 总数除以同档录音总秒数，D1 和 D10 分别得到每秒 39.57 和 39.08 个中心。[语速分档](../../speech_rate_analysis/deciles) · [Mel 输出步数](../../artifacts/research/phone69_460h_compute_20261108/full/E05.json) · [档内音频总秒数](../../artifacts/research/phone69_retained_rate_groups_20261122/groups.csv)
-- **数据入口。** 当前生成器以 11 月 17 日清单为起点，补入窄 stride 4（E01）和 256 维配置，并采用 512 维第 31 轮的全量评测。主表和附录分析这 8 个配置。图 1 另从 11 月 29 日的全量评测加入 stride 4／264 维、432 维和 Mel+L2，均选 dev-clean 验证最佳权重。生成器校验归档哈希、逐句参考转写、检查点标识和错误总数。[三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前分析和入稿 ID](generated/analysis.json) · [11 月 17 日历史清单](../../artifacts/research/phone69_paper_results_table_20261117/data.json) · [完整归档](../../artifacts/research/phone69_all_results_20261117/REPORT.md)
-- **固定输入：** 按[计数协议](../../docs/phone69_fixed_duration_macs.md)，对每个 checkpoint 的每个压缩位置，以全部 2,620 句的输出帧数之和除以该位置输入帧数之和；依网络顺序传播 3,001 帧，逐层计算算子。附录绝对值表的 GMAC/s 列将 30 秒成本除以 30。30 秒见 [Fast Conformer](https://arxiv.org/html/2305.05084v4) 和 [Zipformer](https://arxiv.org/html/2310.11230v4)；各论文的 MAC/FLOP 范围不相同。
+- **数据入口。** 图 1、附录配置、真实解码成本和语速表使用同一组 11 个配置。D264、D432 和 Mel+L2 采用 11 月 29 日的验证最佳权重。生成器校验归档哈希、逐句参考转写、检查点标识和错误总数。[三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前分析和入稿 ID](generated/analysis.json)
+- **固定输入。** 每个融合位置的保留率由全部 2,620 句的输出帧数之和除以该位置输入帧数之和。按网络顺序传播 3,001 帧并逐层计数。权重预测的两层线性运算、相邻帧点积和加权求和计入 30 秒成本。[计数协议](../../docs/phone69_fixed_duration_macs.md)
 - **真实解码：** 用整句 FP32、batch 1、beam 20 的实际计数，分别给 encoder＋fusion、predictor、joiner、总量。说明是每个真实音频秒的主要 MAC，不把它当固定输入理论值、设备耗时或速度倍数。
 - **配对与分组：** [生成脚本](build_current_results.py)校验预测文件哈希、全部 UID、参考转写和错误数；按说话人配对重采样 10,000 次（种子 42）。同一脚本复用冻结语速十等分的成员，校验三组重新合并后复现整集错误数与实际 MAC。[配对区间及三组完整计数](generated/analysis.json)可独立核查。窗口与冻结替换数值来自[100 句 / 37 人机制诊断](../../artifacts/research/phone69_460h_summary_20261107/mel_layer5_interpretability_20261107.json)。
-- 从项目根运行 `python papers/extremafuse_acl2027/build_current_results.py`（NumPy、Matplotlib），生成结果图、方法网络图的矢量 PDF 和高清 PNG，以及五份 LaTeX 表行。结果图按未舍入数值选点，方法图读取 Mel+L5 的 30 秒逐层帧数。编译入口为 `main.tex`。用 Tectonic 在本目录编译即能更新整稿 PDF。表 1 的 PNG 取自当前编译稿。[当前配对表预览](figures/matched_operating_points.png) · [11 月 12 日历史八点图](fixed_duration_curve_20261112/REPORT.md)
+- 从项目根运行 `python scripts/evaluation/analyze_phone69_deletion_deciles.py` 生成十档删除率归档。再运行 `python papers/extremafuse_acl2027/build_current_results.py` 生成图和六份 LaTeX 表行。编译入口为 `main.tex`。[当前近预算对照](generated/paired_per.tex) · [11 月 12 日历史八点图](fixed_duration_curve_20261112/REPORT.md)
 
 ## 投稿前优先补的证据
 
