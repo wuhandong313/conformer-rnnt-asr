@@ -106,6 +106,7 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
         log_every_n_steps=trainer_cfg.get("log_every_n_steps", 10),
         default_root_dir=exp_dir,
         max_epochs=training_cfg.get("epochs", 120),
+        max_steps=training_cfg.get("max_steps", -1),
         min_epochs=training_cfg.get("min_epochs", 0),
         num_nodes=trainer_cfg.get("num_nodes", 1),
         devices=trainer_cfg.get("devices", 1),

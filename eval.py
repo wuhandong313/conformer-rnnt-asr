@@ -168,7 +168,9 @@ def main():
     # Load checkpoint
     logging.info("Loading checkpoint: %s", ckpt_path)
     ckpt = torch.load(ckpt_path, map_location="cpu")
-    if config.get("model", {}).get("compression", {}).get("stages") is not None:
+    if (config["model"].get("paper_control") is not None
+            or config["model"].get("compression", {}).get("stages") is not None
+            or (ckpt.get("offline_native_definition") or {}).get("version") == 3):
         model.on_load_checkpoint(ckpt)
     else:
         model.validate_tokenizer_checkpoint(ckpt)
