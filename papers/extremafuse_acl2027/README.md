@@ -1,6 +1,6 @@
-# ExtremaFuse · ACL 2027 长文初稿
+# WWZip · ACL 2027 长文初稿
 
-[当前英文稿 LaTeX 源文件](main.tex) · [11 组结果主图](figures/quality_budget_30s.pdf) · [整稿 PDF](main.pdf) · [可编辑 Word 稿](ExtremaFuse.docx)
+[当前英文稿 LaTeX 源文件](main.tex) · [11 组结果主图](figures/quality_budget_30s.pdf) · [整稿 PDF](main.pdf) · [可编辑 Word 稿](WWZip.docx)
 
 本文研究离线语音识别中，按相邻帧的声学变化选点并融合，能否以更少的计算达到固定步长堆叠的识别表现，或在其计算预算内降低识别误差。融合次数和所在层可按预算配置。实验使用 460 小时 LibriSpeech 训练数据，在 2,620 条完整 test-clean 录音上报告区分元音重音的语料级 PER。
 

@@ -427,7 +427,7 @@ def make_figure(rows):
         ("Stride 4", fixed, "white", [
             (NARROW, "D128", "s"), (MID, "D256", "o"), ("S4_D264", "D264", "^"),
             ("S4_D432", "D432", "D"), ("E09", "D512", "v")]),
-        ("ExtremaFuse", fusion, fusion, [
+        ("WWZip", fusion, fusion, [
             ("P_MEL_L2", "Mel+L2", "v"), ("P_MEL_L3", "Mel+L3", "D"),
             ("E10", "Mel+L5", "s"), ("E05", "Mel", "o"),
             ("P_L1", "L1", "^"), ("E06", "L5", "*")]),
