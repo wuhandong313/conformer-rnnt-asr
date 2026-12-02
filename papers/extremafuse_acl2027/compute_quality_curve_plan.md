@@ -12,7 +12,7 @@
 
 ### stride 4／128 维的低预算对照
 
-当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。空心标记对应 D128、D152、D264 和 D432 四个 stride 4 宽度，实线按算量连接五个融合配置。点线配对 D152 与 Mel+L5、D264 与 L1、D432 与 L5。以各自固定堆叠为分母，30 秒算量分别相差 1.4%、1.2% 和 0.7%。[D152 全量评估](../../artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/verification.json) · [新增三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前结果图](figures/quality_budget_30s.pdf) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
+当前主图使用同一完整 test-clean 和 30 秒编码器与融合计数。横轴为 30 秒编码器与融合 GMAC，纵轴为 PER。空心标记对应 D128、D152、D264 和 D432 四个 stride 4 宽度，实线按算量连接五个融合配置。从 D152、D264、D432 向下画到算量轴，近算量的融合模型依次为 Mel+L5、L1、L5。以各自固定堆叠为分母，30 秒算量分别相差 1.4%、1.2% 和 0.7%。从这三个堆叠向左画到 PER 轴，近 PER 的融合模型依次为 Mel+L3、Mel+L5、L1。横向比较要求两者在图中互为对方方法组里 PER 最近的点，且差距不超过 0.05 个百分点。三组实测差距均小于 0.036 个百分点，融合模型的算量分别低 21.8%、51.4% 和 49.1%。[D152 全量评估](../../artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/verification.json) · [新增三项全量评估](../../artifacts/evaluations/phone69_final_test_clean_20261129.md) · [当前结果图](figures/quality_budget_30s.pdf) · [11 月 18 日历史图](figures/stride4_128_comparison.pdf)
 
 | 低预算模型 | 整句 PER | 编码器与融合 GMAC／30 秒 | 错误音素数 |
 | --- | ---: | ---: | ---: |

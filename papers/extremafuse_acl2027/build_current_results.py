@@ -50,6 +50,7 @@ FIGURE_ADDITIONS = (
      432, "val-none-epoch=14-step=34900.ckpt", ()),
 )
 NEAR_COMPUTE_PAIRS = (("S4_D152", "E10"), ("S4_D264", "P_L1"), ("S4_D432", "E06"))
+PER_GUIDE_TOLERANCE_PP = 0.05
 
 
 def sha(path):
@@ -395,8 +396,25 @@ def cost_at_error_ceilings(rows, ceilings):
     return edges, examples
 
 
+def near_per_pairs(rows):
+    """Match mutual nearest neighbours in observed corpus PER across families."""
+    stacks = sorted((r for r in rows if not r["stage_rates"]), key=lambda r: r[COST])
+    fusion = [r for r in rows if r["stage_rates"]]
+
+    def nearest(row, candidates):
+        return min(candidates, key=lambda other: (abs(other[ERROR] - row[ERROR]), other[COST]))
+
+    pairs = []
+    for stack in stacks:
+        partner = nearest(stack, fusion)
+        if (abs(partner[ERROR] - stack[ERROR]) <= PER_GUIDE_TOLERANCE_PP
+                and nearest(partner, stacks)["id"] == stack["id"]):
+            pairs.append((stack["id"], partner["id"]))
+    return pairs
+
+
 def make_figure(rows):
-    """Show observed checkpoints, the fusion frontier and compute-matched pairs."""
+    """Project fixed-stack compute and PER references onto the plot axes."""
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42})
     ink, muted, grid = "#213239", "#455a64", "#dbe2e5"
     fixed, fusion = "#9a522b", "#006f70"
@@ -418,10 +436,13 @@ def make_figure(rows):
     edge = frontier([r for r in rows if r["stage_rates"]])
     ax.plot([r[COST] for r in edge], [r[ERROR] for r in edge],
             color=fusion, alpha=.70, linewidth=1.3, zorder=2)
-    for fixed_id, fusion_id in NEAR_COMPUTE_PAIRS:
-        a, b = models[fixed_id], models[fusion_id]
-        ax.plot([a[COST], b[COST]], [a[ERROR], b[ERROR]],
-                color="#657580", linestyle=(0, (1.25, 2)), linewidth=1.05, zorder=2)
+    guide = dict(colors="#75868f", linestyles=(0, (3.5, 3)), linewidths=.85, zorder=1.8)
+    for fixed_id, _ in NEAR_COMPUTE_PAIRS:
+        stack = models[fixed_id]
+        ax.vlines(stack[COST], ax.get_ylim()[0], stack[ERROR], **guide)
+    for fixed_id, _ in near_per_pairs(rows):
+        stack = models[fixed_id]
+        ax.hlines(stack[ERROR], ax.get_xlim()[0], stack[COST], **guide)
 
     families = [
         ("Stride 4", fixed, "white", [
@@ -513,6 +534,8 @@ def main():
                                     for r in additions},
                   figure_near_compute_pairs=NEAR_COMPUTE_PAIRS,
                   figure_near_compute_contrasts=contrasts[len(pair_ids):],
+                  figure_near_per_pairs=near_per_pairs(figure_rows),
+                  figure_near_per_tolerance_pp=PER_GUIDE_TOLERANCE_PP,
                   matched_table=matched_table,
                   natural_rate_groups=groups, front_end_at_equal_input_length=lengths)
     (OUTPUT / "analysis.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

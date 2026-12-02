@@ -194,6 +194,21 @@
       "hi": -0.4989252046421118
     }
   ],
+  "figure_near_per_pairs": [
+    [
+      "S4_D152",
+      "P_MEL_L3"
+    ],
+    [
+      "S4_D264",
+      "E10"
+    ],
+    [
+      "S4_D432",
+      "P_L1"
+    ]
+  ],
+  "figure_near_per_tolerance_pp": 0.05,
   "matched_table": [
     {
       "match_on": "encoder_compression_gmac_30s",
