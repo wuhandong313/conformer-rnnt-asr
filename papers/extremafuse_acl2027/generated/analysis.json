@@ -112,11 +112,26 @@
     "E06",
     "P_MEL_L3",
     "E10",
+    "S4_D152",
     "S4_D264",
     "S4_D432",
     "P_MEL_L2"
   ],
   "figure_additions": {
+    "S4_D152": {
+      "checkpoint": "val-none-epoch=35-step=52575.ckpt",
+      "checkpoint_sha256": "f9184411fcf55012241692eca67c6f14d2419864606d887650961b09eab525a2",
+      "per_percent": 6.055876798061612,
+      "encoder_compression_gmac_30s": 5.340706352,
+      "sources": {
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/verification.json": "200b52e899ede9265b980e61ad2a2a77799118b20a96b0122a8b8ada9ce24e91",
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/stride4_dim152/attempt_01/result.json": "a89bb343456085a05b239c73986df4e9960930ea5f12fcd206c2ff432b2d4fa3",
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/stride4_dim152/attempt_01/utterances.csv": "eb2fa02f37c5db077ec96cc8aba490f6758bbe4649afaf4254570662be1bfdb3",
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/stride4_dim152/manifest.json": "1fb44da10a3d5f7e8ccccc76cd41f43dfbb18c62677ccf46c1a736094e10dc09",
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/stride4_dim152/config.yaml": "ca32922603b4eaf6003bbbe1cef817cdb8694641ad9bd555cd226e7b836281e4",
+        "artifacts/evaluations/phone69_stride4_dim152_local_cpu_20261202/stride4_dim152/fixed_duration_30s.json": "9866bab4e184069733a54090666248d58ca4363092d147ba4b78a3ce13295c76"
+      }
+    },
     "S4_D264": {
       "checkpoint": "val-none-epoch=18-step=43700.ckpt",
       "checkpoint_sha256": "1b419aa75d00e0b2f8ae29b7157be73897c3de5aac6905c97d6c1fbb588e98a8",
@@ -162,6 +177,10 @@
   },
   "figure_near_compute_pairs": [
     [
+      "S4_D152",
+      "E10"
+    ],
+    [
       "S4_D264",
       "P_L1"
     ],
@@ -169,6 +188,29 @@
       "S4_D432",
       "E06"
     ]
+  ],
+  "figure_near_compute_contrasts": [
+    {
+      "a": "E10",
+      "b": "S4_D152",
+      "delta_pp": -0.3676801235828444,
+      "lo": -0.5411331391563152,
+      "hi": -0.1914027262376036
+    },
+    {
+      "a": "P_L1",
+      "b": "S4_D264",
+      "delta_pp": -0.2586986768805912,
+      "lo": -0.3941689221354312,
+      "hi": -0.12488454881868429
+    },
+    {
+      "a": "E06",
+      "b": "S4_D432",
+      "delta_pp": -0.6448950656798379,
+      "lo": -0.7960029082554575,
+      "hi": -0.4989252046421118
+    }
   ],
   "matched_table": [
     {

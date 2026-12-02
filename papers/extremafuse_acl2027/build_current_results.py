@@ -42,6 +42,8 @@ TABLE_STRIDES = {NARROW: 4, MID: 4, "E09": 4}
 REPORT_NAMES = {**NAMES, NARROW: "Stride 4 (128)", MID: "Stride 4 (256)",
                 "E09": "Stride 4 (512)"}
 FIGURE_ADDITIONS = (
+    ("phone69_stride4_dim152_local_cpu_20261202", "stride4_dim152", "S4_D152",
+     152, "val-none-epoch=35-step=52575.ckpt", ()),
     ("phone69_stride4_dim264_final_local_cpu_20261129", "stride4_dim264", "S4_D264",
      264, "val-none-epoch=18-step=43700.ckpt", ()),
     ("phone69_stride4_dim432_recheck_local_cpu_20261129", "stride4_dim432", "S4_D432",
@@ -49,7 +51,7 @@ FIGURE_ADDITIONS = (
     ("phone69_mel_layer2_final_local_cpu_20261129", "mel_layer2", "P_MEL_L2",
      128, "val-none-epoch=49-step=89625.ckpt", (0, 2)),
 )
-NEAR_COMPUTE_PAIRS = (("S4_D264", "P_L1"), ("S4_D432", "E06"))
+NEAR_COMPUTE_PAIRS = (("S4_D152", "E10"), ("S4_D264", "P_L1"), ("S4_D432", "E06"))
 
 
 def sha(path):
@@ -396,7 +398,7 @@ def cost_at_error_ceilings(rows, ceilings):
 
 
 def make_figure(rows):
-    """Show observed checkpoints, the fusion frontier and two near-compute pairs."""
+    """Show observed checkpoints, the fusion frontier and compute-matched pairs."""
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42})
     ink, muted, grid = "#213239", "#455a64", "#dbe2e5"
     fixed, fusion = "#9a522b", "#006f70"
@@ -425,7 +427,8 @@ def make_figure(rows):
 
     families = [
         ("Stride 4", fixed, "white", [
-            (NARROW, "D128", "s"), (MID, "D256", "o"), ("S4_D264", "D264", "^"),
+            (NARROW, "D128", "s"), ("S4_D152", "D152", ">"),
+            (MID, "D256", "o"), ("S4_D264", "D264", "^"),
             ("S4_D432", "D432", "D"), ("E09", "D512", "v")]),
         ("WWZip", fusion, fusion, [
             ("P_MEL_L2", "Mel+L2", "v"), ("P_MEL_L3", "Mel+L3", "D"),
@@ -470,7 +473,9 @@ def main():
     matches = table_matches(table_rows)
     matched_ids = [(partner["id"], base["id"]) for _, base, partner in matches]
     pair_ids = dict.fromkeys(PAIRS + matched_ids)
-    pairs, n = trials(figure_rows, pair_ids)
+    figure_pair_ids = [(fusion, stack) for stack, fusion in NEAR_COMPUTE_PAIRS]
+    contrasts, n = trials(figure_rows, [*pair_ids, *figure_pair_ids])
+    pairs = contrasts[:len(pair_ids)]
     edge = frontier(figure_rows)
     OUTPUT.mkdir(exist_ok=True)
     matched_table = write_matched_points(matches, pairs)
@@ -509,6 +514,7 @@ def main():
                                     ("checkpoint", "checkpoint_sha256", ERROR, COST, "sources")}
                                     for r in additions},
                   figure_near_compute_pairs=NEAR_COMPUTE_PAIRS,
+                  figure_near_compute_contrasts=contrasts[len(pair_ids):],
                   matched_table=matched_table,
                   natural_rate_groups=groups, front_end_at_equal_input_length=lengths)
     (OUTPUT / "analysis.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

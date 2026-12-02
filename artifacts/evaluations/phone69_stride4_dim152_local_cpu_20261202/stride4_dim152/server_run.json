@@ -1,0 +1,40 @@
+{
+    "status": "trained",
+    "config": "configs/server_phone69_460h_offline_native_stride4_none_dim152_s42_e50.yaml",
+    "config_sha256": "230c9326e622665de171c862f69056f571664849441e259a0c1942643033fbdc",
+    "code_commit": "baebc0366f12e305488d64351ec809d2357583a9",
+    "pid": 2669,
+    "started_at": "2026-12-01T02:37:36.972439+00:00",
+    "epochs": 50,
+    "early_stopping": false,
+    "max_token_limit": 11050,
+    "train_subset": [
+        "train-clean-100",
+        "train-clean-360"
+    ],
+    "val_subset": "dev-clean",
+    "test_subset": "test-clean",
+    "tokenizer": "phone69",
+    "resume_checkpoint": null,
+    "internal_dim": 152,
+    "num_heads": 8,
+    "sequence_mode": "offline",
+    "compression": {
+        "filter": "none"
+    },
+    "output_dim": 256,
+    "ffn_dim": 512,
+    "time_reduction_stride": 4,
+    "updated_at": "2026-12-01T12:06:15.432871+00:00",
+    "epoch_boundary_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_stride4_none_dim152_s42_e50/checkpoints/epoch-boundary-epoch=50-step=74250-869d341e8894.ckpt",
+    "epoch_boundary_metadata": {
+        "previous_max_token_limit": 11050,
+        "resume_global_step": 74250,
+        "resume_completed_epochs": 50,
+        "resume_at_epoch_boundary": true
+    },
+    "epoch": 50,
+    "global_step": 74250,
+    "observed_compression_lengths": null,
+    "best_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_stride4_none_dim152_s42_e50/checkpoints/val-none-epoch=35-step=52575.ckpt"
+}

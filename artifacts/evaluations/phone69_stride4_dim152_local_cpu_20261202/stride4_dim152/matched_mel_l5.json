@@ -1,0 +1,18 @@
+{
+  "comparison": "Mel+L5 minus stride4/D152",
+  "speaker_bootstrap_draws": 10000,
+  "seed": 42,
+  "speakers": 40,
+  "paired_utterances": 2620,
+  "delta_PER_percentage_points": -0.3676801235828444,
+  "paired_interval_95_percent": [
+    -0.5411331391563152,
+    -0.1914027262376036
+  ],
+  "mel_l5_PER_percent": 5.6881966744787675,
+  "stride4_D152_PER_percent": 6.055876798061612,
+  "mel_l5_30s_encoder_gmac": 5.267983696,
+  "stride4_D152_30s_encoder_gmac": 5.340706352,
+  "mel_l5_csv_sha256": "41ab794a0046c1a9006663775fa035f9b3b509e1f1654873054a89dee95da39f",
+  "stride4_D152_csv_sha256": "eb2fa02f37c5db077ec96cc8aba490f6758bbe4649afaf4254570662be1bfdb3"
+}

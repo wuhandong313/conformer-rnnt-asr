@@ -1,0 +1,37 @@
+{
+  "duration_seconds": 30,
+  "method": "pooled observed stage retention and fixed-length structure",
+  "calibration_utterances": 2620,
+  "stage_rates": [],
+  "trace": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "components_macs": {
+    "encoder_weights": 3587797360,
+    "attention_products": 1714563040,
+    "projections": 38345952,
+    "fusion_mlp": 0,
+    "detector_dots": 0,
+    "fusion_weighted_sum": 0
+  },
+  "encoder_compression_gmac": 5.340706352,
+  "encoder_compression_gmac_per_audio_s": 0.17802354506666668,
+  "actual_beam20_macs": null,
+  "checkpoint_sha256": "f9184411fcf55012241692eca67c6f14d2419864606d887650961b09eab525a2",
+  "manifest_sha256": "1fb44da10a3d5f7e8ccccc76cd41f43dfbb18c62677ccf46c1a736094e10dc09",
+  "theoretical_counter_sha256": "8774a7f7f0199ac1614543270eb2b381403d2d056d92a36f8fa5a1fde6f8c017"
+}
