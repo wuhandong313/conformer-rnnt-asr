@@ -1,10 +1,11 @@
 # TadaStride and A-ToMe on LibriSpeech Phone69
 
-These are offline, whole-utterance controls for WWZip. The corpus is train-clean-100 plus train-clean-360, with dev-clean checkpoint selection and full test-clean evaluation. All four recipes use 80-bin Mel features, a 25 ms window, a 10 ms hop, seed 42 and beam 20. Phone69 includes lexical stress. Paper WERs are not Phone69 PER measurements.
+These are offline, whole-utterance controls for WWZip. The corpus is train-clean-100 plus train-clean-360, with dev-clean checkpoint selection and full test-clean evaluation. All recipes use 80-bin Mel features, a 25 ms window, a 10 ms hop, seed 42 and beam 20. Phone69 includes lexical stress. Paper WERs are not Phone69 PER measurements.
 
 | Recipe in `configs/` | What changes | Primary comparison |
 | --- | --- | --- |
 | `phone69_460h_tadastride_s4_s42.yaml` | One dense TadaStride at the Mel input, stride 4, followed by a width-128 ten-layer Conformer | The existing width-128 stride-4 Conformer. Both emit exactly the same number of encoder steps for a given input. WWZip Mel is the adaptive-count comparison. |
+| `server_phone69_460h_tadastride_s4_dim208_s42_e50.yaml` | The same control at width 208, trained on one CUDA GPU for 50 epochs | Theoretical encoder and aligner cost is 8.1012 GMAC for 30 seconds, close to WWZip Mel's 8.1148 GMAC. |
 | `phone69_460h_atome_threshold085_s42.yaml` | Merge neighboring keys with cosine similarity strictly above 0.85 at six sites | Compare with the unmerged Transformer, and place the trained system at its own measured compute on the WWZip plot. |
 | `phone69_460h_atome_ratio010_s42.yaml` | Merge the highest-scoring adjacent pairs up to 10% of valid input tokens at each site | Same Transformer, prescribed count. Compare against the threshold recipe to distinguish acoustic selection from acoustic count. |
 | `phone69_460h_atome_unmerged_s42.yaml` | Identical Transformer, predictor, training objectives and schedule, zero merge sites | Within-backbone A-ToMe control. |
