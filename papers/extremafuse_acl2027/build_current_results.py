@@ -48,8 +48,6 @@ FIGURE_ADDITIONS = (
      264, "val-none-epoch=18-step=43700.ckpt", ()),
     ("phone69_stride4_dim432_recheck_local_cpu_20261129", "stride4_dim432", "S4_D432",
      432, "val-none-epoch=14-step=34900.ckpt", ()),
-    ("phone69_mel_layer2_final_local_cpu_20261129", "mel_layer2", "P_MEL_L2",
-     128, "val-none-epoch=49-step=89625.ckpt", (0, 2)),
 )
 NEAR_COMPUTE_PAIRS = (("S4_D152", "E10"), ("S4_D264", "P_L1"), ("S4_D432", "E06"))
 
@@ -402,10 +400,10 @@ def make_figure(rows):
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42})
     ink, muted, grid = "#213239", "#455a64", "#dbe2e5"
     fixed, fusion = "#9a522b", "#006f70"
-    fig, ax = plt.subplots(figsize=(6.55, 3.45), facecolor="white")
-    fig.subplots_adjust(left=.105, right=.985, top=.975, bottom=.32)
-    ax.set(xlim=(0, 30), ylim=(4.64, 6.58), xticks=range(0, 31, 5),
-           yticks=np.arange(4.75, 6.51, .25))
+    fig, ax = plt.subplots(figsize=(6.55, 3.85), facecolor="white")
+    fig.subplots_adjust(left=.105, right=.98, top=.97, bottom=.28)
+    ax.set(xlim=(0, 25), ylim=(4.50, 6.75), xticks=range(0, 26, 5),
+           yticks=np.arange(4.50, 6.76, .25))
     ax.set_xlabel("Encoder + fusion GMAC per 30 s", color=ink, labelpad=4)
     ax.set_ylabel("Test-clean phone error rate (%)", color=ink)
     ax.tick_params(colors=muted, length=2.5, pad=3, labelsize=8.6)
@@ -428,10 +426,9 @@ def make_figure(rows):
     families = [
         ("Stride 4", fixed, "white", [
             (NARROW, "D128", "s"), ("S4_D152", "D152", ">"),
-            (MID, "D256", "o"), ("S4_D264", "D264", "^"),
-            ("S4_D432", "D432", "D"), ("E09", "D512", "v")]),
+            ("S4_D264", "D264", "^"), ("S4_D432", "D432", "D")]),
         ("WWZip", fusion, fusion, [
-            ("P_MEL_L2", "Mel+L2", "v"), ("P_MEL_L3", "Mel+L3", "D"),
+            ("P_MEL_L3", "Mel+L3", "D"),
             ("E10", "Mel+L5", "s"), ("E05", "Mel", "o"),
             ("P_L1", "L1", "^"), ("E06", "L5", "*")]),
     ]
@@ -469,12 +466,13 @@ def main():
     selected = [r for r in comparison_rows(data, manuscript=True) if r["id"] not in MANUSCRIPT_EXCLUSIONS]
     table_rows = sorted(selected, key=lambda r: (len(r["stage_rates"]), r["backbone"]))
     additions = [verified_evaluation(*settings) for settings in FIGURE_ADDITIONS]
-    figure_rows = table_rows + additions
+    all_rows = table_rows + additions
+    figure_rows = [r for r in all_rows if r["id"] not in (MID, "E09")]
     matches = table_matches(table_rows)
     matched_ids = [(partner["id"], base["id"]) for _, base, partner in matches]
     pair_ids = dict.fromkeys(PAIRS + matched_ids)
     figure_pair_ids = [(fusion, stack) for stack, fusion in NEAR_COMPUTE_PAIRS]
-    contrasts, n = trials(figure_rows, [*pair_ids, *figure_pair_ids])
+    contrasts, n = trials(all_rows, [*pair_ids, *figure_pair_ids])
     pairs = contrasts[:len(pair_ids)]
     edge = frontier(figure_rows)
     OUTPUT.mkdir(exist_ok=True)
