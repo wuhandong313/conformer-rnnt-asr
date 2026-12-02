@@ -433,9 +433,11 @@ def make_figure(rows):
         ax.spines[side].set(color="#87999f", linewidth=.7)
 
     models = {r["id"]: r for r in rows}
-    edge = frontier([r for r in rows if r["stage_rates"]])
-    ax.plot([r[COST] for r in edge], [r[ERROR] for r in edge],
-            color=fusion, alpha=.70, linewidth=1.3, zorder=2)
+    stacks = sorted((r for r in rows if not r["stage_rates"]), key=lambda r: r[COST])
+    fusion_edge = frontier([r for r in rows if r["stage_rates"]])
+    for points, color in ((stacks, fixed), (fusion_edge, fusion)):
+        ax.plot([r[COST] for r in points], [r[ERROR] for r in points],
+                color=color, alpha=.70, linewidth=1.3, zorder=2)
     guide = dict(colors="#75868f", linestyles=(0, (3.5, 3)), linewidths=.85, zorder=1.8)
     for fixed_id, _ in NEAR_COMPUTE_PAIRS:
         stack = models[fixed_id]
