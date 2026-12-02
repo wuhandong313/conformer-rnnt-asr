@@ -28,6 +28,49 @@ def sha(path):
     return digest.hexdigest()
 
 
+def verified_archive_bytes(path, expected_sha):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_sha:
+        raise ValueError(f"Archived {path.name} checksum mismatch")
+    return data
+
+
+def load_manifest():
+    authority = json.loads((ARCHIVE / "AUTHORITATIVE.json").read_bytes())
+    archive = authority.get("retained_archive") or authority["original_verification"]
+    return json.loads(verified_archive_bytes(ARCHIVE / "manifest.json", archive["manifest_sha256"]))
+
+
+def build_evaluation_module(cfg, manifest):
+    """Bind the control to the frozen test-clean frontend before opening its checkpoint."""
+    baseline_id = manifest["primary_baseline"]
+    baseline = next(row for row in manifest["models"] if row["id"] == baseline_id)
+    baseline_config = verified_archive_bytes(ARCHIVE / baseline_id / "config.yaml", baseline["config_sha256"])
+    reference_data = yaml.safe_load(baseline_config)["data"]
+    stats_path = ARCHIVE / "inputs" / "global_stats.json"
+    reference_stats = json.loads(verified_archive_bytes(stats_path, baseline["global_stats_sha256"]))
+    paths = cfg.get("paths", {})
+    configured_bytes = Path(paths.get("global_stats_path", "assets/statistics/global_stats.json")).read_bytes()
+    configured_stats = json.loads(configured_bytes)
+    for key in ("mean", "invstddev"):
+        values = configured_stats.get(key) if isinstance(configured_stats, dict) else None
+        if (not isinstance(values, list) or values != reference_stats[key]
+                or any(type(v) not in (int, float) for v in values)):
+            raise ValueError(f"Normalization {key} differs from the frozen Phone69 test-clean statistics")
+
+    # Decode with the verified archive copy even if the configured file is subsequently replaced.
+    module = LibriSpeechRNNTModule.from_config({**cfg, "paths": {**paths, "global_stats_path": str(stats_path)}})
+    frontend = module._get_mel_transform()
+    features = {}
+    for key in ("sample_rate", "n_fft", "n_mels", "hop_length"):
+        value = getattr(frontend, key)
+        if type(value) is not int or value != reference_data[key]:
+            raise ValueError(f"Phone69 test-clean requires {key}={reference_data[key]}, got {value!r}")
+        features[key] = value
+    return module, dict(**features, global_stats_sha256=baseline["global_stats_sha256"],
+                        configured_global_stats_sha256=hashlib.sha256(configured_bytes).hexdigest())
+
+
 def encoder_cost(model, raw, site_outputs):
     """Unpadded single-utterance major MACs. Each site supplies its observed output."""
     rule = model["paper_control"]
@@ -38,7 +81,8 @@ def encoder_cost(model, raw, site_outputs):
             raise ValueError("TadaStride output does not match its prescribed length")
         depth = model["num_layers_block1"] + model["num_layers_block2"]
         trace = dict(layer_frames=[n] * depth, projected_frames=n, output_frames=n, stages=[])
-        costs = encoder_macs(model, trace)
+        # The downstream Conformer has no fusion stages. Account for the upstream aligner below.
+        costs = encoder_macs({**model, "compression": {"filter": "none"}}, trace)
         costs.update(stride_scores=raw * features, dense_alignment=n * raw * features)
         return costs, n
     if set(site_outputs) != set(rule["merge_layers"]):
@@ -127,10 +171,10 @@ def evaluate(cfg_path, checkpoint, out, limit, beam):
     if out.exists():
         raise FileExistsError(out)
     cfg = yaml.safe_load(cfg_path.read_text())
-    if (not cfg["model"].get("paper_control") or cfg["data"]["test_subset"] != "test-clean"
-            or cfg["data"]["sample_rate"] != 16000 or cfg["data"]["hop_length"] != 160 or limit < 0):
+    if not cfg["model"].get("paper_control") or cfg["data"]["test_subset"] != "test-clean" or limit < 0:
         raise ValueError("Expected a paper control and the 10-ms Phone69 test-clean protocol")
-    module = LibriSpeechRNNTModule.from_config(cfg)
+    manifest = load_manifest()
+    module, preprocessing = build_evaluation_module(cfg, manifest)
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     module.on_load_checkpoint(state)
     module.load_state_dict(state["state_dict"])
@@ -140,11 +184,7 @@ def evaluate(cfg_path, checkpoint, out, limit, beam):
         raise ValueError("Specify a positive beam width")
     module.cpu().float().eval()
     model = cfg["model"]
-    frozen = json.loads((ARCHIVE / "AUTHORITATIVE.json").read_text())
-    authority = frozen.get("retained_archive", frozen["original_verification"])
-    if sha(ARCHIVE / "manifest.json") != authority["manifest_sha256"]:
-        raise ValueError("Archived manifest hash mismatch")
-    inventory = json.loads((ARCHIVE / "manifest.json").read_text())["audio"]
+    inventory = manifest["audio"]
     baseline = json.loads((ARCHIVE / "E01" / "result.json").read_text())
     reference_file = ARCHIVE / baseline["csv"]
     if sha(reference_file) != baseline["csv_sha256"]:
@@ -197,6 +237,7 @@ def evaluate(cfg_path, checkpoint, out, limit, beam):
     encoder = sum(total.values()) - total["predictor"] - total["joiner"]
     report = dict(scope="full-test-clean" if full else "pilot", utterances=len(rows), references=phones,
                   beam_width=module.beam_width, checkpoint_sha256=sha(checkpoint), config_sha256=sha(cfg_path),
+                  preprocessing=preprocessing,
                   audio_seconds=seconds, corpus_per=sum(r["errors"] for r in rows) / phones,
                   encoder_gmac_per_audio_second=encoder / seconds / 1e9,
                   predictor_gmac_per_audio_second=total["predictor"] / seconds / 1e9,

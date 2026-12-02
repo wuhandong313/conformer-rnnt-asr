@@ -134,9 +134,16 @@ def conformer_rnnt_model(
     """
     control = dict(paper_control or {})
     kind = control.pop("method", None)
+    if compression_execution_backend == "tadastride_dense":
+        if kind != "tadastride":
+            raise ValueError("The tadastride_dense backend requires paper_control.method: tadastride")
+        # The dense aligner runs before the backbone, whose compressor is a passthrough.
+        compression_execution_backend = "reference"
     if paper_control is not None:
         if kind not in {"tadastride", "atome"}:
             raise ValueError("Unknown paper_control.method")
+        if compression_execution_backend != "reference":
+            raise ValueError(f"Unsupported paper-control compression backend: {compression_execution_backend}")
         if (sequence_mode != "offline" or compression_filter != "none" or compression_stages is not None
                 or compression_detector is not None or compression_mixer is not None
                 or compression_keep_rate is not None or right_context_length != 0

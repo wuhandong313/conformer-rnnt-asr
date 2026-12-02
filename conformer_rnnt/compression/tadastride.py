@@ -30,6 +30,7 @@ class TadaStride(nn.Module):
             raise ValueError("Expected one positive valid frame count per utterance")
         index = torch.arange(time, device=frames.device)
         valid = index[None, :] < lengths[:, None]
+        frames = frames.masked_fill(~valid[:, :, None], 0.0)
         logits = self.score(frames.transpose(1, 2)).squeeze(1)
         if logits.dtype in (torch.float16, torch.bfloat16):
             logits = logits.float()
@@ -47,7 +48,7 @@ class TadaStride(nn.Module):
         energy = -self.sigma_square * (grid[None, :, None] - positions[:, None, :]).square()
         alignment = energy.masked_fill(~valid[:, None, :], -torch.inf).softmax(dim=-1)
         alignment = alignment.masked_fill(grid[None, :, None] >= output_lengths[:, None, None], 0.0)
-        pooled = torch.bmm(alignment.to(frames.dtype), frames.masked_fill(~valid[:, :, None], 0.0))
+        pooled = torch.bmm(alignment.to(frames.dtype), frames)
         penalty = ((positions[:, 1:] - positions[:, :-1] - 1).relu() * valid[:, 1:]).sum(1)
         return pooled, output_lengths, penalty / (lengths - 1).clamp_min(1)
 
@@ -60,7 +61,9 @@ class TadaStrideEncoder(ConformerEncoder):
         self.aligner = TadaStride(encoder_options["input_dim"], stride, sigma_square)
 
     def forward_with_penalty(self, frames, lengths):
-        frames, lengths, penalty = self.aligner(frames, lengths)
+        # Torchaudio builds its attention mask from the longest valid sequence.
+        # Drop the shared padding before allocating the dense alignment.
+        frames, lengths, penalty = self.aligner(frames[:, : lengths.max()], lengths)
         encoded, lengths = super().forward(frames, lengths)
         return encoded, lengths, penalty
 

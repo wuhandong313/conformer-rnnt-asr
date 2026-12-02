@@ -8,7 +8,7 @@ import yaml
 
 from common import Batch
 from conformer_rnnt.compression.atome import AdjacentTokenMerge, AttentionMergeLayer, VGGSubsampling
-from conformer_rnnt.compression.tadastride import TadaStride
+from conformer_rnnt.compression.tadastride import TadaStride, TadaStrideEncoder
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
 from conformer_rnnt.model import conformer_rnnt_model_from_config
 from scripts.evaluation.eval_phone69_paper_control import Observations, encoder_cost, reference_cost
@@ -152,6 +152,47 @@ class PaperControlTests(unittest.TestCase):
         target = LibriSpeechRNNTModule.from_config(recipe("tadastride_s4", small=True))
         target.load_state_dict(state, strict=True)
         self.assertIsNone(target._mel_transform)
+
+    def test_tadastride_guard_and_legacy_weights(self):
+        guarded = recipe("tadastride_s4", small=True)
+        self.assertEqual(guarded["model"]["compression"]["execution_backend"], "tadastride_dense")
+        legacy = copy.deepcopy(guarded)
+        del legacy["model"]["compression"]["execution_backend"]
+        old = LibriSpeechRNNTModule.from_config(legacy).eval()
+        current = LibriSpeechRNNTModule.from_config(guarded).eval()
+        self.assertIsInstance(current.model.transcriber, TadaStrideEncoder)
+        ckpt = {}
+        old.on_save_checkpoint(ckpt)
+        current.on_load_checkpoint(ckpt)
+        current.load_state_dict(old.state_dict(), strict=True)
+        standalone = conformer_rnnt_model_from_config(guarded).eval()
+        standalone.load_state_dict(old.model.state_dict(), strict=True)
+        frames = torch.randn(2, 36, 80)
+        lengths = torch.tensor([36, 21])
+        with torch.no_grad():
+            expected, expected_lengths = old.model.transcriber(frames, lengths)
+            for encoder in (current.model.transcriber, standalone.transcriber):
+                self.assertIsInstance(encoder, TadaStrideEncoder)
+                encoded, out_lengths = encoder(frames, lengths)
+                self.assertEqual(out_lengths.tolist(), [9, 6])
+                torch.testing.assert_close(out_lengths, expected_lengths)
+                torch.testing.assert_close(encoded, expected)
+
+    def test_guard_rejects_missing_or_conflicting_control_at_both_factories(self):
+        for build in (conformer_rnnt_model_from_config, LibriSpeechRNNTModule.from_config):
+            for method in (None, "atome", "unknown"):
+                with self.subTest(factory=build.__name__, method=method):
+                    cfg = recipe("tadastride_s4", small=True)
+                    if method is None:
+                        del cfg["model"]["paper_control"]
+                    else:
+                        cfg["model"]["paper_control"]["method"] = method
+                    with self.assertRaisesRegex(ValueError, "requires paper_control.method"):
+                        build(cfg)
+            cfg = recipe("tadastride_s4", small=True)
+            cfg["model"]["compression"]["execution_backend"] = "batched"
+            with self.assertRaisesRegex(ValueError, "Unsupported paper-control compression backend"):
+                build(cfg)
 
     def test_rnnt_training_decoding_and_checkpoint_identity(self):
         torch.manual_seed(123)

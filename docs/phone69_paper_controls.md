@@ -25,6 +25,16 @@ The authors’ publication pages do not link an implementation. Section 2.2 desc
 
 ## Training and evaluation
 
+The TadaStride recipe selects `model.compression.execution_backend: tadastride_dense` together with `model.paper_control.method: tadastride`. This makes an older checkout that lacks the aligner reject the recipe before training. Historical TadaStride configurations and version-3 checkpoints still load on this branch. Always use this branch's training or evaluation entry point for an older configuration. A checkout that ignores `paper_control` can read the old YAML as an ordinary stride-1 Conformer.
+
+To train the compute-matched D208 configuration on an Apple GPU, run the launcher from this checkout using the project Python environment:
+
+```bash
+python scripts/train_tadastride_mps.py --data-root "$HOME/Datasets/phone69-460h"
+```
+
+The launcher reads the prepared 100-hour and 360-hour clean subsets and dev-clean, uses the archived feature statistics and writes the resolved YAML into a fresh run directory under `output/local_mps/tadastride_d208/runs/`. The printed config path can be passed directly to the study evaluator from any working directory. Supply `--max-steps 2` for a short validation run. As with other local MPS runs, unsupported PyTorch operators can execute on CPU.
+
 Run from the repo root with the project’s dataset and stats available at the paths in the chosen YAML. Each recipe has its own experiment directory. The following commands illustrate the threshold run. Use the selected dev checkpoint in both evaluations.
 
 ```bash
@@ -35,6 +45,8 @@ python scripts/evaluation/eval_phone69_paper_control.py "$recipe" \
   --checkpoint "$CHECKPOINT" --out "$RESULTS/full.json"
 ```
 
-The study evaluator checks the 2,620 test-clean IDs, FLAC hashes and phone references against the archived evaluation, traces actual encoder lengths, and counts predictor and joiner matrix work from the real beam search. It reports corpus PER, encoder/reduction, predictor and joiner GMAC per audio-second using waveform sample counts. An optional `--beam-width 16` reports a separate decoding condition. An optional `--max-utts N` marks a subset as a pilot. A 30-second encoder estimate is emitted only after full-corpus evaluation. No repeat timing or device speedup is used.
+The study evaluator verifies the actual Mel transform (16 kHz, 400-sample FFT, 160-sample hop, 80 bins) and both normalization vectors against the frozen archive before opening the checkpoint. The configured statistics may use different JSON formatting if both vectors match exactly. The report records the frontend settings and hashes for both files.
+
+The evaluator checks the 2,620 test-clean IDs, FLAC hashes and phone references against the archived evaluation, traces actual encoder lengths, and counts predictor and joiner matrix work from the real beam search. It reports corpus PER, encoder/reduction, predictor and joiner GMAC per audio-second using waveform sample counts. An optional `--beam-width 16` reports a separate decoding condition. An optional `--max-utts N` marks a subset as a pilot. A 30-second encoder estimate is emitted only after full-corpus evaluation. No repeat timing or device speedup is used.
 
 Thirty seconds is 3,001 centered Mel frames. TadaStride uses exact ceiling division and counts both the scoring convolution and the dense output-by-input feature aggregation. A-ToMe counts VGG and linear weights, both attention products at the pre-merge length, candidate key dot products, two weighted terms per merged feature, and the FFN at the post-merge length. The fixed-ratio count uses the per-layer rounding rule. For threshold merging, the report calibrates each site's retained/input frame ratio from the full corpus, then applies it successively with integer rounding. Bias, normalization, softmax, search, mask/position arithmetic and memory movement are outside the major-MAC scope; training-only auxiliary heads are absent at decode. Beam-dependent decoder costs are measured on the original utterances and reported separately from the 30-second encoder estimate.
