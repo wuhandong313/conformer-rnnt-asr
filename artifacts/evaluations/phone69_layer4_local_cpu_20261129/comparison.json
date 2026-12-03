@@ -1,0 +1,52 @@
+{
+  "model": "layer4",
+  "source_csv_sha256": "aefff5692b62eae53a8116930bfacac67318e842e282be672febbe1f23a3cf64",
+  "subset": "test-clean",
+  "resampling_unit": "paired speaker",
+  "replicates": 10000,
+  "seed": 42,
+  "l4_l5_training": {
+    "L4": {
+      "epochs": 50,
+      "global_step": 121000,
+      "max_token_limit": 6800
+    },
+    "L5": {
+      "epochs": 50,
+      "global_step": 165000,
+      "max_token_limit": 5000,
+      "training_config": "papers/phone69_460h_cpu_authoritative_20261108/supporting/original_archive/E06/training_config.yaml",
+      "training_complete": "artifacts/runs/phone69_460h_placement_stride1_20261022/complete_layer5.json"
+    }
+  },
+  "comparisons": {
+    "L5": {
+      "reference_per_percent": 4.780899678875057,
+      "reference_encoder_compression_gmac_30s": 21.380416224,
+      "reference_actual_total_gmac_per_audio_s": 0.6251196468762956,
+      "delta_per_pp": 0.7618120546176921,
+      "paired_speaker_bootstrap_95_ci_pp": [
+        0.6352705362790544,
+        0.8935288064447434
+      ],
+      "gmac30_reduction_percent": 11.472749671012217,
+      "actual_total_gmac_rate_reduction_percent": 7.247212691850469,
+      "reference_csv": "papers/phone69_460h_cpu_authoritative_20261108/supporting/original_archive/E06/attempt_01/utterances.csv",
+      "reference_csv_sha256": "df7729151cefd0405d7c89f786fb1825b11c6ee042a49e7d4b939d4b7db4697d"
+    },
+    "D432": {
+      "reference_per_percent": 5.425794744554896,
+      "reference_encoder_compression_gmac_30s": 21.537716832,
+      "reference_actual_total_gmac_per_audio_s": 0.7438182934927355,
+      "delta_per_pp": 0.11691698893785413,
+      "paired_speaker_bootstrap_95_ci_pp": [
+        -0.0165584876279639,
+        0.23889147143901648
+      ],
+      "gmac30_reduction_percent": 12.119308004466955,
+      "actual_total_gmac_rate_reduction_percent": 22.048717870866863,
+      "reference_csv": "artifacts/evaluations/phone69_stride4_dim432_recheck_local_cpu_20261129/stride4_dim432/attempt_01/utterances.csv",
+      "reference_csv_sha256": "8a95df44237e99b4819010a02fb4a249ae09891d3d9b5ccc43a729dc6cc66e58"
+    }
+  }
+}

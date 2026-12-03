@@ -1,0 +1,10 @@
+{
+  "phase": "complete",
+  "pid": 18373,
+  "time": "2026-12-03T06:25:46+00:00",
+  "completed": 2620,
+  "total": 2620,
+  "report": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/output/local_cpu_20261203/tadastride_d208/step_207470/full_test_clean_beam20.json",
+  "corpus_per": 0.05814107277950303,
+  "errors": 10990
+}

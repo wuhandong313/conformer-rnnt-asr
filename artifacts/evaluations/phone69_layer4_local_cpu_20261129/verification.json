@@ -1,0 +1,36 @@
+{
+  "complete": true,
+  "verified_at_utc": "2026-11-29T11:40:53.673627+00:00",
+  "models": [
+    {
+      "name": "layer4",
+      "corpus_PER": 0.05542711733492749,
+      "per_percent": 5.54271173349275,
+      "utterances": 2620,
+      "reference_phones": 189023,
+      "phone_errors": 10477,
+      "encoder_compression_gmac_30s": 18.927494592,
+      "encoder_compression_gmac_per_audio_s_30s": 0.6309164864,
+      "full_corpus_components_macs": {
+        "encoder_weights": 4766037203200,
+        "attention_products": 2733603491328,
+        "projections": 45754904576,
+        "fusion_mlp": 16260542880,
+        "detector_dots": 248911104,
+        "fusion_weighted_sum": 504202880,
+        "predictor": 3238264111104,
+        "joiner": 478184125440
+      },
+      "full_corpus_total_gmac_per_audio_s": 0.5798158964886259,
+      "checkpoint_sha256": "8b17b7b25c36864a503d9e58a7ac231bed0a1a179c8c01b826d8825751d2ef76",
+      "csv_sha256": "aefff5692b62eae53a8116930bfacac67318e842e282be672febbe1f23a3cf64",
+      "independent_edit_distance_checked": 2620,
+      "checkpoint_hash_verified": true,
+      "frozen_model_source_verified": true,
+      "manifest_hash_verified": true
+    }
+  ],
+  "verifier_sha256": "1ec3f30659be3eca1a92548082c2b7d1f93985aca676907f2adb974274917b4d",
+  "server_metadata_sha256": "ff04fbbc3bbf158f47b0ed8d8d285a2f6cf00e5f345e3ad2ce22b075f150d83b",
+  "controller_sha256": "5b74faef19c0f03ae8b84ef8c703fd802d11d9d093acfb2ffd7bd007f39ea719"
+}
