@@ -132,6 +132,38 @@ class StagedBatchedCosineTests(unittest.TestCase):
             wrong["model"]["compression"]["execution_backend"] = "reference"
             conformer_rnnt_model_from_config(wrong)
 
+    def test_peak_only_mel_stage_omits_valleys_and_preserves_fusion(self):
+        # Cosine distances of row 0 are [0,2,2,0,0,2,0,2,0]. The first
+        # plateau peaks at distance 1 -> frame 2; valley 3 is a distinct frame.
+        signs = torch.tensor([
+            [1, 1, -1, 1, 1, 1, -1, -1, 1, 1],
+            [1, -1, -1, 1, 1, 1, -1, -1, 1, 1],
+        ], dtype=torch.float32)
+        frames = signs[[0, 1, 0, 0, 0], :, None]
+        lengths = torch.tensor([10, 4, 4, 1, 0])
+        for detector, expected in (
+            ("cosine_diff_peaks_only", [[2, 6, 8], [0], [0], [0], []]),
+            ("cosine_diff", [[2, 3, 6, 8], [1], [0], [0], []]),
+        ):
+            stage = {"after_layer": 0, "detector": {"type": detector}}
+            reference = CompressionSchedule([stage], 1, 1, 2)
+            batched = CompressionSchedule([stage], 1, 1, 2, execution_backend="batched")
+            batched.load_state_dict(reference.state_dict())
+            results = []
+            for schedule in (reference, batched):
+                self.assertEqual(schedule.definitions[0]["detector"]["type"], detector)
+                schedule.record_indices = True
+                schedule.start_batch(lengths)
+                inputs = frames.clone().requires_grad_()
+                values, counts = schedule.at_layer(0, inputs, lengths)
+                self.assertEqual(schedule.last_indices[0]["centres"], expected)
+                self.assertEqual(counts.tolist(), [len(row) for row in expected])
+                values.square().sum().backward()
+                results.append((values.detach(), inputs.grad))
+            for a, b in zip(*results):
+                torch.testing.assert_close(a, b)
+            self.assert_gradients_close(reference, batched)
+
     def test_two_and_three_stage_indices_outputs_and_gradients_match(self):
         for layers in ([0, 2], [0, 2, 3]):
             for device in local_devices():

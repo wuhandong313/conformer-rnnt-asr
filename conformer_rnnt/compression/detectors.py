@@ -193,6 +193,7 @@ class CosineDiffPeaksDetector(Detector):
     """
 
     fixed_rate = False
+    peaks_only = False
 
     def __init__(
         self, preprocess: str = "none", feature_smoothing_alpha: float = 0.0,
@@ -221,8 +222,10 @@ class CosineDiffPeaksDetector(Detector):
             if wlen > 3:
                 c = savgol_filter(c, window_length=wlen, polyorder=4)
         peaks, _ = find_peaks(c)
-        valleys, _ = find_peaks(-c)
-        merged = np.unique(np.concatenate([peaks + 1, valleys]))
+        merged = peaks + 1
+        if not self.peaks_only:
+            valleys, _ = find_peaks(-c)
+            merged = np.union1d(merged, valleys)
         merged = merged[merged < main_len]
         if len(merged) == 0:
             merged = np.array([0])
@@ -232,6 +235,12 @@ class CosineDiffPeaksDetector(Detector):
             indices.clamp(0, len(c) - 1)
         ]
         return indices, scores
+
+
+class CosineDiffPeaksOnlyDetector(CosineDiffPeaksDetector):
+    """Keep the frame immediately after each local maximum of cosine distance."""
+
+    peaks_only = True
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -460,6 +469,7 @@ DETECTOR_REGISTRY = {
     "savgol": FindPeaksDetector,
     "ple": PLEDetector,
     "cosine_diff": CosineDiffPeaksDetector,
+    "cosine_diff_peaks_only": CosineDiffPeaksOnlyDetector,
     "cosine_diff_savgol": CosineDiffPeaksDetector,
     "uniform": UniformDetector,
     "random": RandomDetector,

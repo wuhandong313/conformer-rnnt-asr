@@ -46,7 +46,7 @@ class NaturalPeakCompression(torch.nn.Module):
                 raise ValueError("Batched backend requires active cosine compression")
             return
         detector = detector or {"type": "cosine_diff"}
-        if detector["type"] not in {"raw", "savgol", "fir", "cosine_diff"}:
+        if detector["type"] not in {"raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only"}:
             raise ValueError("Offline natural compression requires a peak/valley detector")
         self.detector = build_detector(detector)
         self.mixer = build_mixer(
@@ -68,6 +68,7 @@ class NaturalPeakCompression(torch.nn.Module):
             output, result_lengths, selected = batched_natural_cosine_fusion(
                 input, lengths, self.mixer,
                 feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
+                peaks_only=self.detector.peaks_only,
             )
             stats = torch.stack((lengths.to(result_lengths.device), result_lengths)).detach().cpu().tolist()
             self.last_lengths = dict(input=stats[0], output=stats[1])

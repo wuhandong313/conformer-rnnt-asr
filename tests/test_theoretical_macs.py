@@ -60,6 +60,20 @@ class TheoryTests(unittest.TestCase):
         count = theory.encoder_macs(model, trace)
         self.assertEqual([count[k] for k in ('fusion_mlp', 'fusion_weighted_sum', 'detector_dots')], [0, 0, 0])
 
+    def test_peak_only_cost_uses_observed_mel_retention(self):
+        model = self.config('E05')
+        def compute(retained):
+            trace = theory.frame_trace(model, 10, lambda site, n: retained)
+            return theory.encoder_macs(model, trace)
+
+        full = compute(4)
+        model['compression']['stages'][0]['detector']['type'] = 'cosine_diff_peaks_only'
+        self.assertEqual(compute(4), full)
+        peaks = compute(3)
+        self.assertEqual(peaks['detector_dots'], 9 * model['input_dim'])
+        self.assertEqual(peaks['fusion_mlp'] * 4, full['fusion_mlp'] * 3)
+        self.assertLess(sum(peaks.values()), sum(full.values()))
+
     def test_reference_decoder_is_prescribed_path(self):
         result = theory.reference_decoder_macs(self.config('E09'), 126, 98)
         self.assertEqual(result, dict(predictor=99 * 294912, joiner=224 * 17920))

@@ -36,9 +36,9 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
         if (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
-                or detector.get("type") != "cosine_diff"
+                or detector.get("type") not in ("cosine_diff", "cosine_diff_peaks_only")
                 or detector.get("preprocess", "none") != "none"):
-            raise ValueError("Placement experiments require unsmoothed cosine_diff peaks and valleys")
+            raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
         if not isinstance(mixer, dict) or mixer not in ({"type": "learned"}, {"type": "hard"}):
             raise ValueError("Placement stages support learned five_frames or hard frame retention")
@@ -57,7 +57,7 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             learned_options = {"window_size": 5, "weight_predictor_mode": "five_frames"}
         normalized.append({
             "after_layer": layer,
-            "detector": {"type": "cosine_diff", "preprocess": "none"},
+            "detector": {"type": detector["type"], "preprocess": "none"},
             "mixer": mixer,
             "neighborhood_radius": radius,
             **learned_options,

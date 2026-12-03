@@ -15,7 +15,9 @@ from conformer_rnnt.compression.feature_smoothing import (
 )
 
 
-def frame_mask_from_cosine_distances(distances: Tensor, lengths: Tensor) -> Tensor:
+def frame_mask_from_cosine_distances(
+    distances: Tensor, lengths: Tensor, *, peaks_only: bool = False,
+) -> Tensor:
     """Return selected [B,T] frame mask for raw distances [B,T-1].
 
     ``lengths`` are feature-frame lengths, so a length n has n-1 distances.
@@ -44,8 +46,10 @@ def frame_mask_from_cosine_distances(distances: Tensor, lengths: Tensor) -> Tens
     # scores as neighbours. Rows with <3 distances have no extrema.
     interior = midpoint & (starts > 0) & (ends + 1 < scores_length[:, None]) & (position < scores_length[:, None])
     peak = interior & (distances > left) & (distances > right)
-    valley = interior & (distances < left) & (distances < right)
-    frame_mask = F.pad(valley, (0, 1)) | F.pad(peak, (1, 0))
+    frame_mask = F.pad(peak, (1, 0))
+    if not peaks_only:
+        valley = interior & (distances < left) & (distances < right)
+        frame_mask = frame_mask | F.pad(valley, (0, 1))
     fallback = (lengths.to(device=device) > 0) & ~frame_mask.any(dim=1)
     # Non-in-place expression also avoids surprising aliases for autograd.
     frame_mask = frame_mask | (fallback[:, None] & (torch.arange(frame_width, device=device)[None, :] == 0))
@@ -54,6 +58,7 @@ def frame_mask_from_cosine_distances(distances: Tensor, lengths: Tensor) -> Tens
 
 def batched_natural_cosine_fusion(
     input: Tensor, lengths: Tensor, mixer, feature_smoothing_alpha: float = 0.0,
+    *, peaks_only: bool = False,
 ):
     """Return compressed features, lengths, and selected mask.
 
@@ -97,7 +102,7 @@ def batched_natural_cosine_fusion(
             detection_input = smooth_feature_frames(input, feature_smoothing_alpha, lengths)
         normalized = F.normalize(detection_input, dim=-1)
         distances = 1.0 - (normalized[:, 1:] * normalized[:, :-1]).sum(dim=-1)
-        frame_mask = frame_mask_from_cosine_distances(distances, lengths)
+        frame_mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
         counts = frame_mask.sum(dim=1)
         max_count = int(counts.max().item())
         if max_count == 0:
