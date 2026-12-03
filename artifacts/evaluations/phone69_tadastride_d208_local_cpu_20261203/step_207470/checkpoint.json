@@ -1,0 +1,9 @@
+{
+  "path": "/test21/conformer-rnnt-asr/exp_phone69_460h_tadastride_s4_dim208_s42_e50/checkpoints/val-none-epoch=34-step=207470.ckpt",
+  "sha256": "c7c70f6439bc56bce9b5ec94a9e1bb2bc6e0247cb5b74d34fbca9292816d6198",
+  "bytes": 94118092,
+  "step": 207470,
+  "epoch_index": 34,
+  "val_loss": 10.120064735412598,
+  "training_commit": "e7f91d630be0f5b0c17b7bd983caaffdb963d95e"
+}
