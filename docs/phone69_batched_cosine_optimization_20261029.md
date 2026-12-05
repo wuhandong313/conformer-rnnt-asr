@@ -50,6 +50,12 @@ model:
 
 GPU 实现使用排序和一次观测 batch 最大保留帧数来构建变长输出，同时保留输入/输出长度记录。仍有按 batch 的 CPU/GPU 同步；不是零同步实现。批量窗口可能增加临时显存，正式使用前必须在最大压力批次测量。
 
+## 2026-12-05 五帧权重与输入归一化
+
+两个后端都在 Softmax 前屏蔽越界位置，对有效帧计算权重。整行 padding 的权重设为零。FP16 与 BF16 的相邻帧余弦距离在 FP32 中计算，使归一化在全零特征上保持有限。参考后端将送给 SciPy 的 BF16 差分转成 FP32。
+
+单个融合位置可在 `mixer` 中设置 `input_normalization: layer_norm`。它在拼接后的五帧特征上做无可学习仿射参数的 LayerNorm，再送入权重 MLP。加权和仍用该阶段收到的帧特征。归一化选项写入 checkpoint 的压缩定义。默认配置使用上游的 Mel 全局标准化或 Conformer 层输出。归一化运算沿用论文的主要 MAC 统计范围。带 LayerNorm 的 Mel 配方用于从头训练的独立消融。[对照配置](../configs/server_phone69_460h_placement_mel_mixer_layernorm_stride1_s42_e50.yaml)
+
 ## 2026-11-07 多阶段接入
 
 模型工厂、多阶段编码器和调度器已传递同一个后端选项；省略选项保持原来的 reference 构建与计算路径。多阶段回归检查覆盖每阶段索引和长度、padding、输出与梯度、RNN-T loss，以及双向 checkpoint 兼容。测试位于 `tests/test_staged_batched_cosine.py`，有本地 CUDA 时同时检查 CUDA 路径。

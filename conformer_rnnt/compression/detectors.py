@@ -47,6 +47,14 @@ from conformer_rnnt.compression.feature_smoothing import (
 )
 
 
+def adjacent_cosine_distances(frames: Tensor) -> Tensor:
+    """Compute distances along time while keeping the normalization epsilon representable."""
+    if frames.dtype in (torch.float16, torch.bfloat16):
+        frames = frames.float()
+    unit = torch.nn.functional.normalize(frames, dim=-1)
+    return 1.0 - (unit[..., 1:, :] * unit[..., :-1, :]).sum(dim=-1)
+
+
 class Detector:
     """Base class. Subclasses set ``fixed_rate`` and implement ``detect``."""
 
@@ -208,8 +216,7 @@ class CosineDiffPeaksDetector(Detector):
     def detect(self, frames, diff, diff_np, main_len):
         if self.feature_smoothing_alpha > 0:
             frames = smooth_feature_frames(frames[:main_len], self.feature_smoothing_alpha)
-        f = torch.nn.functional.normalize(frames, dim=-1)
-        c = (1.0 - (f[1:] * f[:-1]).sum(dim=-1)).cpu().numpy()
+        c = adjacent_cosine_distances(frames).cpu().numpy()
         if len(c) < 3:
             return (
                 torch.zeros(1, dtype=torch.long, device=frames.device),

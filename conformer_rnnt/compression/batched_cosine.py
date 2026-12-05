@@ -9,6 +9,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from conformer_rnnt.compression.detectors import adjacent_cosine_distances
 from conformer_rnnt.compression.feature_smoothing import (
     smooth_feature_frames,
     validate_smoothing_alpha,
@@ -100,8 +101,7 @@ def batched_natural_cosine_fusion(
         detection_input = input
         if feature_smoothing_alpha > 0:
             detection_input = smooth_feature_frames(input, feature_smoothing_alpha, lengths)
-        normalized = F.normalize(detection_input, dim=-1)
-        distances = 1.0 - (normalized[:, 1:] * normalized[:, :-1]).sum(dim=-1)
+        distances = adjacent_cosine_distances(detection_input)
         frame_mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
         counts = frame_mask.sum(dim=1)
         max_count = int(counts.max().item())
@@ -122,13 +122,8 @@ def batched_natural_cosine_fusion(
     rows = torch.arange(batch, device=input.device)[:, None, None]
     windows = input[rows, clipped]
     windows = torch.where(selected[:, :, None, None], windows, torch.zeros_like(windows))
-    logits = mixer.weight_predictor(windows.reshape(batch, max_count, window * feature))
-    weights = torch.softmax(logits, dim=-1) * valid_window.to(logits.dtype)
-    denominator = weights.sum(dim=-1, keepdim=True)
-    # Reference normalisation is kept for every real centre; only batch padding
-    # receives denominator 1 to avoid creating artificial 0/0.
-    denominator = torch.where(selected[:, :, None], denominator, torch.ones_like(denominator))
-    output = (windows * (weights / denominator).unsqueeze(-1)).sum(dim=2)
+    weights = mixer.predict_weights(windows.reshape(batch, max_count, window * feature), valid_window)
+    output = (windows * weights.unsqueeze(-1)).sum(dim=2)
     # The reference returns the single original frame without calling its mixer.
     bypass = (n == 1)[:, None, None] & selected[:, :, None]
     centre_frame = input[torch.arange(batch, device=input.device)[:, None], centres]

@@ -59,10 +59,20 @@ class LearnedWeightMixer(torch.nn.Module):
         feature_dim: int,
         window_size: int = 5,
         weight_predictor_mode: str = "diff5",
+        *,
+        input_normalization: str = "none",
     ) -> None:
         super().__init__()
         self.window_size = window_size
         self.weight_predictor_mode = weight_predictor_mode
+        if input_normalization not in ("none", "layer_norm"):
+            raise ValueError("Unknown weight predictor input normalization")
+        if input_normalization == "layer_norm" and weight_predictor_mode != "five_frames":
+            raise ValueError("LayerNorm requires the five_frames weight predictor")
+        self.input_norm = (
+            torch.nn.LayerNorm(5 * feature_dim, elementwise_affine=False)
+            if input_normalization == "layer_norm" else torch.nn.Identity()
+        )
 
         if weight_predictor_mode == "diff5":
             self.weight_predictor = torch.nn.Sequential(
@@ -87,6 +97,15 @@ class LearnedWeightMixer(torch.nn.Module):
                 f"Unknown weight_predictor_mode '{weight_predictor_mode}'"
             )
 
+    def predict_weights(self, features: Tensor, valid: Tensor) -> Tensor:
+        """Normalize scores over the valid positions of each window."""
+        logits = self.weight_predictor(self.input_norm(features))
+        masked = logits.masked_fill(~valid, -torch.inf)
+        # A padded window has no valid position. Use finite scores before
+        # softmax and explicitly give the entire window zero weight.
+        masked = masked.masked_fill(~valid.any(dim=-1, keepdim=True), 0.0)
+        return torch.softmax(masked, dim=-1).masked_fill(~valid, 0.0)
+
     def mix(self, frames: Tensor, indices: Tensor, diff: Tensor, main_len: int) -> Tensor:
         half_win = self.window_size // 2
         N = len(indices)
@@ -103,17 +122,12 @@ class LearnedWeightMixer(torch.nn.Module):
         else:  # single_frame
             peak_features = frames[indices]  # (N, F)
 
-        all_weights = torch.softmax(self.weight_predictor(peak_features), dim=-1)
-
-        # Vectorized windowed blend: gather the full (possibly clipped) window
-        # for every kept frame, zero out weights of out-of-range positions
-        # (equivalent to the original w_start/w_end slice + renormalize), then
-        # weighted-sum in one shot.
+        # The predictor sees replicated boundary frames. The fusion uses the
+        # valid window and applies the weights to the original features.
         offsets = torch.arange(-half_win, half_win + 1, device=frames.device)
         pos = indices.unsqueeze(-1) + offsets  # (N, W)
         valid = (pos >= 0) & (pos < main_len)
-        weights = all_weights * valid.to(all_weights.dtype)
-        weights = weights / weights.sum(dim=-1, keepdim=True)
+        weights = self.predict_weights(peak_features, valid)
         windows = frames[pos.clamp(0, main_len - 1)]  # (N, W, F)
         return (windows * weights.unsqueeze(-1)).sum(dim=1)
 
@@ -126,7 +140,7 @@ MIXER_REGISTRY = {
 
 
 def build_mixer(cfg: dict, feature_dim: int, window_size: int, weight_predictor_mode: str):
-    """Build a mixer from ``{type, mode}`` config dict."""
+    """Build a mixer and its configured weight predictor."""
     cfg = dict(cfg or {})
     mtype = cfg.get("type", "hard")
     if mtype not in MIXER_REGISTRY:
@@ -136,5 +150,8 @@ def build_mixer(cfg: dict, feature_dim: int, window_size: int, weight_predictor_
             feature_dim=feature_dim,
             window_size=window_size,
             weight_predictor_mode=cfg.get("mode", weight_predictor_mode),
+            input_normalization=cfg.get("input_normalization", "none"),
         )
+    if "input_normalization" in cfg:
+        raise ValueError("Input normalization requires a learned mixer")
     return MIXER_REGISTRY[mtype]()

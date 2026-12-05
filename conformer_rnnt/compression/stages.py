@@ -40,8 +40,15 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
-        if not isinstance(mixer, dict) or mixer not in ({"type": "learned"}, {"type": "hard"}):
+        if (not isinstance(mixer, dict) or mixer.get("type") not in ("learned", "hard")
+                or set(mixer) - {"type", "input_normalization"}):
             raise ValueError("Placement stages support learned five_frames or hard frame retention")
+        if "input_normalization" in mixer:
+            norm = mixer["input_normalization"]
+            if mixer["type"] != "learned" or norm not in ("none", "layer_norm"):
+                raise ValueError("Placement input normalization requires a learned mixer and none or layer_norm")
+            if norm == "none":
+                del mixer["input_normalization"]
         radius = stage.get("neighborhood_radius", 0)
         if type(radius) is not int or radius < 0:
             raise ValueError("neighborhood_radius must be a non-negative integer")

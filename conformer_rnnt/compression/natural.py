@@ -98,7 +98,10 @@ class NaturalPeakCompression(torch.nn.Module):
                 continue
             diff = (frames[1:] - frames[:-1]).abs().sum(dim=-1)
             with torch.no_grad():
-                indices, _ = self.detector.detect(frames, diff, diff.detach().cpu().numpy(), n)
+                detector_diff = diff.detach()
+                if detector_diff.dtype == torch.bfloat16:
+                    detector_diff = detector_diff.float()
+                indices, _ = self.detector.detect(frames, diff, detector_diff.cpu().numpy(), n)
                 indices = torch.unique(indices[(indices >= 0) & (indices < n)], sorted=True)
                 if indices.numel() == 0:
                     indices = torch.zeros(1, dtype=torch.long, device=input.device)
