@@ -76,6 +76,19 @@ class Phone69IntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             LibriSpeechRNNTModule(**{**self.kwargs, "num_symbols": 74})
 
+    def test_mel_cache_stays_out_of_checkpoints_and_legacy_weights_still_load(self):
+        model = LibriSpeechRNNTModule(**self.kwargs)
+        wave = torch.randn(3200)
+        mel = model._get_mel_transform()
+        expected = mel(wave)
+        weights = model.state_dict()
+        self.assertFalse(any(key.startswith("_mel_transform.") for key in weights))
+        weights.update({"_mel_transform." + key: value for key, value in mel.state_dict().items()})
+        target = LibriSpeechRNNTModule(**self.kwargs)
+        target.load_state_dict(weights, strict=True)
+        self.assertIsNone(target._mel_transform)
+        torch.testing.assert_close(target._get_mel_transform()(wave), expected)
+
     def test_phone_batch_budget_and_wrong_label_convention(self):
         chapter = self.root / "LibriSpeech/train-clean-100/1/2"
         chapter.mkdir(parents=True)

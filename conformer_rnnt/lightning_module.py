@@ -746,7 +746,8 @@ class LibriSpeechRNNTModule(LightningModule):
     # ------------------------------------------------------------------
     def _get_mel_transform(self):
         if self._mel_transform is None:
-            self._mel_transform = torchaudio.transforms.MelSpectrogram(**self._mel_kwargs)
+            # This DataLoader cache stays on CPU and is rebuilt from the config.
+            object.__setattr__(self, "_mel_transform", torchaudio.transforms.MelSpectrogram(**self._mel_kwargs))
         return self._mel_transform
 
     # ------------------------------------------------------------------
@@ -964,6 +965,12 @@ class LibriSpeechRNNTModule(LightningModule):
                     "Checkpoint phone69 vocabulary is missing or differs from the configured inventory. "
                     "SPM checkpoints cannot be resumed as fixed phone69 checkpoints."
                 )
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        # Older single-process runs serialized these two preprocessing buffers.
+        for key in ("_mel_transform.spectrogram.window", "_mel_transform.mel_scale.fb"):
+            state_dict.pop(prefix + key, None)
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
     def on_load_checkpoint(self, checkpoint):
         self.validate_tokenizer_checkpoint(checkpoint)
