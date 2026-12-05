@@ -615,7 +615,7 @@ class LibriSpeechRNNTModule(LightningModule):
                     "input_dim": input_dim, "width": time_reduction_input_dim, "encoding_dim": encoding_dim,
                     "heads": num_heads, "ffn": ffn_dim, "dropout": dropout,
                     "conformer": [num_layers_block1, num_layers_block2, depthwise_conv_kernel_size]
-                    if self.control_kind == "tadastride" else None,
+                    if self.control_kind in {"tadastride", "atome_conformer"} else None,
                     "atome_auxiliary": atome_auxiliary,
                 }
         right_pad = right_context_length  # legacy only; offline pipeline omits this operation

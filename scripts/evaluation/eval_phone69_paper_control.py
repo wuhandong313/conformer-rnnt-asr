@@ -71,6 +71,13 @@ def build_evaluation_module(cfg, manifest):
                         configured_global_stats_sha256=hashlib.sha256(configured_bytes).hexdigest())
 
 
+def add_merge_macs(costs, n, k, width):
+    if not (n + 1) // 2 <= k <= n:
+        raise ValueError("Impossible A-ToMe output length")
+    costs["key_dots"] += (n - 1) * width
+    costs["pair_means"] += 2 * (n - k) * width
+
+
 def encoder_cost(model, raw, site_outputs):
     """Unpadded single-utterance major MACs. Each site supplies its observed output."""
     rule = model["paper_control"]
@@ -88,6 +95,23 @@ def encoder_cost(model, raw, site_outputs):
     if set(site_outputs) != set(rule["merge_layers"]):
         raise ValueError("Incomplete A-ToMe trace")
     costs = Counter()
+    if rule["method"] == "atome_conformer":
+        depth = model.get("num_layers_block1", 2) + model.get("num_layers_block2", 8)
+        n = raw
+        before_attention = []
+        for layer in range(1, depth + 1):
+            before_attention.append(n)
+            if layer in site_outputs:
+                kept = site_outputs[layer]
+                add_merge_macs(costs, n, kept, width)
+                n = kept
+        trace = dict(layer_frames=before_attention, projected_frames=raw, output_frames=n, stages=[])
+        costs.update(encoder_macs({**model, "compression": {"filter": "none"}}, trace))
+        # At a merge site only FFN1 and MHSA run at the incoming length.
+        # The pointwise/depthwise convolutions and FFN2 run on the retained frames.
+        after_attention_per_frame = width * (3 * width + model["depthwise_conv_kernel_size"] + 2 * model["ffn_dim"])
+        costs["encoder_weights"] -= (raw - n) * after_attention_per_frame
+        return dict(costs), n
     n, freq, channels = raw, features, 1
     for i, out_channels in enumerate((64, 64, 128, 128)):
         costs["vgg_convs"] += n * freq * channels * out_channels * 9
@@ -100,10 +124,7 @@ def encoder_cost(model, raw, site_outputs):
         costs["attention_products"] += 2 * n * n * width
         if layer in site_outputs:
             k = site_outputs[layer]
-            if not (n + 1) // 2 <= k <= n:
-                raise ValueError("Impossible A-ToMe output length")
-            costs["key_dots"] += (n - 1) * width
-            costs["pair_means"] += 2 * (n - k) * width
+            add_merge_macs(costs, n, k, width)
             n = k
         costs["ffn"] += 2 * n * width * model["ffn_dim"]
     costs["projections"] += n * width * model["encoding_dim"]
@@ -115,7 +136,8 @@ def reference_cost(model, raw, totals):
     if rule["method"] == "tadastride":
         sites = {0: (raw + rule["stride"] - 1) // rule["stride"]}
     else:
-        n, sites = (raw + 3) // 4, {}
+        n = raw if rule["method"] == "atome_conformer" else (raw + 3) // 4
+        sites = {}
         for site in rule["merge_layers"]:
             if "ratio" in rule["selection"]:
                 k = n - math.floor(n * rule["selection"]["ratio"])
@@ -137,6 +159,9 @@ class Observations:
         encoder = model.transcriber
         if hasattr(encoder, "aligner"):
             self.observe_site(0, encoder.aligner, 1)
+        elif hasattr(encoder, "merges"):
+            for site, merge in encoder.merges.items():
+                self.observe_site(int(site), merge, 2)
         else:
             for i, layer in enumerate(encoder.layers, start=1):
                 if layer.merge is not None:

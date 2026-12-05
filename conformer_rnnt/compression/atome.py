@@ -58,7 +58,7 @@ class AdjacentTokenMerge(nn.Module):
         selected.scatter_(1, order, edges[None, :] < quota[:, None])
         return selected & accepted
 
-    def forward(self, states: Tensor, keys: Tensor, lengths: Tensor):
+    def forward(self, states: Tensor, keys: Tensor, lengths: Tensor, *, preserve_padding: bool = False):
         if states.size(1) == 1:
             return states, lengths
         with torch.no_grad():
@@ -66,16 +66,21 @@ class AdjacentTokenMerge(nn.Module):
             merge = self.select(scores, lengths)
         # A selected left endpoint emits the arithmetic mean; its right
         # endpoint disappears. Compact the remaining rows in acoustic order.
-        left = F.pad(merge, (0, 1))
-        right = F.pad(merge, (1, 0))
-        following = F.pad(states[:, 1:], (0, 0, 0, 1))
-        values = torch.where(left[:, :, None], (states + following) * 0.5, states)
-        keep = ~(right | padding(lengths, states.size(1)))
         out_lengths = lengths - merge.sum(1).to(lengths.dtype)
+        steps = int(out_lengths.max())
+        keep = ~F.pad(merge, (1, 0))
+        destination = keep.cumsum(1) - 1
+        if preserve_padding:
+            # The native Conformer convolves over its padded residuals. Carry that
+            # tail along when the valid prefix shrinks, including for empty matches.
+            keep = keep & (destination < steps)
+        else:
+            keep = keep & ~padding(lengths, states.size(1))
         batch, time = keep.nonzero(as_tuple=True)
-        destination = keep.cumsum(1)[batch, time] - 1
-        packed = states.new_zeros(states.size(0), int(out_lengths.max()), states.size(2))
-        packed[batch, destination] = values[batch, time]
+        packed = states.new_zeros(states.size(0), steps, states.size(2))
+        packed[batch, destination[batch, time]] = states[batch, time]
+        batch, left = merge.nonzero(as_tuple=True)
+        packed[batch, destination[batch, left]] = (states[batch, left] + states[batch, left + 1]) * 0.5
         return packed, out_lengths
 
 

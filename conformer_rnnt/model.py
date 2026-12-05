@@ -134,13 +134,15 @@ def conformer_rnnt_model(
     """
     control = dict(paper_control or {})
     kind = control.pop("method", None)
-    if compression_execution_backend == "tadastride_dense":
-        if kind != "tadastride":
-            raise ValueError("The tadastride_dense backend requires paper_control.method: tadastride")
-        # The dense aligner runs before the backbone, whose compressor is a passthrough.
+    control_backends = {"tadastride_dense": "tadastride", "atome_conformer": "atome_conformer"}
+    if compression_execution_backend in control_backends:
+        expected = control_backends[compression_execution_backend]
+        if kind != expected:
+            raise ValueError(f"The {compression_execution_backend} backend requires paper_control.method: {expected}")
+        # The paper control handles reduction. The backbone's ordinary compressor is a passthrough.
         compression_execution_backend = "reference"
     if paper_control is not None:
-        if kind not in {"tadastride", "atome"}:
+        if kind not in {"tadastride", "atome", "atome_conformer"}:
             raise ValueError("Unknown paper_control.method")
         if compression_execution_backend != "reference":
             raise ValueError(f"Unsupported paper-control compression backend: {compression_execution_backend}")
@@ -177,6 +179,9 @@ def conformer_rnnt_model(
         if kind == "tadastride":
             from conformer_rnnt.compression.tadastride import TadaStrideEncoder
             encoder_class = TadaStrideEncoder
+        elif kind == "atome_conformer":
+            from conformer_rnnt.compression.atome_conformer import ConformerAToMeEncoder
+            encoder_class = ConformerAToMeEncoder
         transcriber = encoder_class(
             **control,
             input_dim=input_dim,
