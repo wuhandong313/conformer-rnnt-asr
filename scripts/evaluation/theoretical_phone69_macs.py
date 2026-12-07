@@ -59,12 +59,16 @@ def stages(model):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')
-        kind = item['mixer']['type']
+        mixer = item['mixer']
+        kind = mixer['type']
         if kind not in ('learned', 'hard'):
             raise ValueError('Unsupported mixer')
         if kind == 'learned' and (item.get('window_size', 5) != 5
                                  or item.get('weight_predictor_mode') != 'five_frames'):
             raise ValueError('Only five_frames fusion is counted')
+        routing = mixer.get('routing', 'shared')
+        if routing not in ('shared', 'extrema_type') or (routing == 'extrema_type' and kind != 'learned'):
+            raise ValueError('Unsupported fusion weight routing')
         result[site] = item
     return result
 
@@ -162,6 +166,8 @@ def encoder_macs(model, trace):
         out['detector_dots'] += (n - 1) * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)
+            # Each center evaluates the shared hidden layer and one output
+            # head. LayerNorm and routing itself are outside major MACs.
             out['fusion_mlp'] += k * (w * width * 32 + 32 * w)
             out['fusion_weighted_sum'] += k * w * width
     return out

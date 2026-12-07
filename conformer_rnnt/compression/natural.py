@@ -52,6 +52,11 @@ class NaturalPeakCompression(torch.nn.Module):
         self.mixer = build_mixer(
             mixer or {"type": "learned"}, feature_dim, window_size, weight_predictor_mode
         )
+        self._route_extrema = (
+            isinstance(self.mixer, LearnedWeightMixer) and self.mixer.routing == "extrema_type"
+        )
+        if self._route_extrema and detector["type"] != "cosine_diff":
+            raise ValueError("Extrema-type routing requires the cosine_diff peak/valley detector")
         if execution_backend == "batched":
             if not isinstance(self.detector, CosineDiffPeaksDetector) or self.detector.preprocess != "none":
                 raise ValueError("Batched backend requires cosine_diff without distance-curve smoothing")
@@ -101,10 +106,14 @@ class NaturalPeakCompression(torch.nn.Module):
                 detector_diff = diff.detach()
                 if detector_diff.dtype == torch.bfloat16:
                     detector_diff = detector_diff.float()
-                indices, _ = self.detector.detect(frames, diff, detector_diff.cpu().numpy(), n)
-                indices = torch.unique(indices[(indices >= 0) & (indices < n)], sorted=True)
-                if indices.numel() == 0:
-                    indices = torch.zeros(1, dtype=torch.long, device=input.device)
+                detection_args = (frames, diff, detector_diff.cpu().numpy(), n)
+                if self._route_extrema:
+                    indices, _, center_types = self.detector.detect_typed(*detection_args)
+                else:
+                    indices, _ = self.detector.detect(*detection_args)
+                    indices = torch.unique(indices[(indices >= 0) & (indices < n)], sorted=True)
+                    if indices.numel() == 0:
+                        indices = torch.zeros(1, dtype=torch.long, device=input.device)
                 candidate_lengths.append(indices.numel())
                 if self.record_indices:
                     centre_trace.append(indices.tolist())
@@ -116,7 +125,10 @@ class NaturalPeakCompression(torch.nn.Module):
                     indices = torch.unique(expanded[(expanded >= 0) & (expanded < n)], sorted=True)
                 if self.record_indices:
                     retained_trace.append(indices.tolist())
-            output.append(self.mixer.mix(frames, indices, diff, n))
+            if self._route_extrema:
+                output.append(self.mixer.mix(frames, indices, diff, n, center_types=center_types))
+            else:
+                output.append(self.mixer.mix(frames, indices, diff, n))
         output_sizes = [x.size(0) for x in output]
         self.last_lengths = dict(input=sizes, output=output_sizes)
         self.last_candidate_lengths = candidate_lengths

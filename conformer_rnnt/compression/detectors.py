@@ -47,6 +47,11 @@ from conformer_rnnt.compression.feature_smoothing import (
 )
 
 
+CENTER_FALLBACK = 0
+CENTER_PEAK = 1
+CENTER_VALLEY = 2
+
+
 def adjacent_cosine_distances(frames: Tensor) -> Tensor:
     """Compute distances along time while keeping the normalization epsilon representable."""
     if frames.dtype in (torch.float16, torch.bfloat16):
@@ -214,14 +219,22 @@ class CosineDiffPeaksDetector(Detector):
             raise ValueError("Feature smoothing cannot be combined with distance-curve smoothing")
 
     def detect(self, frames, diff, diff_np, main_len):
+        return self._detect(frames, main_len, return_center_types=False)
+
+    def detect_typed(self, frames, diff, diff_np, main_len) -> Tuple[Tensor, Tensor, Tensor]:
+        """Return the usual indices and scores, with peak and valley bits per index."""
+        return self._detect(frames, main_len, return_center_types=True)
+
+    def _detect(self, frames, main_len, *, return_center_types):
         if self.feature_smoothing_alpha > 0:
             frames = smooth_feature_frames(frames[:main_len], self.feature_smoothing_alpha)
         c = adjacent_cosine_distances(frames).cpu().numpy()
         if len(c) < 3:
-            return (
-                torch.zeros(1, dtype=torch.long, device=frames.device),
-                torch.zeros(1, device=frames.device),
-            )
+            indices = torch.zeros(1, dtype=torch.long, device=frames.device)
+            scores = torch.zeros(1, device=frames.device)
+            if return_center_types:
+                return indices, scores, torch.full_like(indices, CENTER_FALLBACK)
+            return indices, scores
         if self.preprocess == "savgol" and len(c) > 3:
             wlen = min(9, len(c))
             if wlen % 2 == 0:
@@ -229,7 +242,8 @@ class CosineDiffPeaksDetector(Detector):
             if wlen > 3:
                 c = savgol_filter(c, window_length=wlen, polyorder=4)
         peaks, _ = find_peaks(c)
-        merged = peaks + 1
+        peak_centres = peaks + 1
+        merged = peak_centres
         if not self.peaks_only:
             valleys, _ = find_peaks(-c)
             merged = np.union1d(merged, valleys)
@@ -241,6 +255,11 @@ class CosineDiffPeaksDetector(Detector):
         scores = torch.as_tensor(c, device=device, dtype=torch.float32)[
             indices.clamp(0, len(c) - 1)
         ]
+        if return_center_types:
+            types = np.isin(merged, peak_centres) * CENTER_PEAK
+            if not self.peaks_only:
+                types |= np.isin(merged, valleys) * CENTER_VALLEY
+            return indices, scores, torch.as_tensor(types, device=device, dtype=torch.long)
         return indices, scores
 
 

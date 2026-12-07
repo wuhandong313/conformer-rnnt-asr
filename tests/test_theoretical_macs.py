@@ -74,6 +74,17 @@ class TheoryTests(unittest.TestCase):
         self.assertEqual(peaks['fusion_mlp'] * 4, full['fusion_mlp'] * 3)
         self.assertLess(sum(peaks.values()), sum(full.values()))
 
+    def test_extrema_routing_counts_one_head_per_center(self):
+        model = self.config('E05')
+        trace = theory.frame_trace(model, 10, lambda site, n: 4)
+        shared = theory.encoder_macs(model, trace)
+        model['compression']['stages'][0]['mixer'].update(
+            input_normalization='layer_norm', routing='extrema_type')
+        self.assertEqual(theory.encoder_macs(model, trace), shared)
+        model['compression']['stages'][0]['mixer']['routing'] = 'all_heads'
+        with self.assertRaisesRegex(ValueError, 'routing'):
+            theory.encoder_macs(model, trace)
+
     def test_reference_decoder_is_prescribed_path(self):
         result = theory.reference_decoder_macs(self.config('E09'), 126, 98)
         self.assertEqual(result, dict(predictor=99 * 294912, joiner=224 * 17920))

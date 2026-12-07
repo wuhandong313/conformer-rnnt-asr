@@ -102,6 +102,18 @@ def summarize(rows, expected_uids, expected_phones=N_PHONES):
                 joiner_gmac_per_audio_second=counts['joiner'] / duration / 1e9)
 
 
+def summarize_extrema_weights(stats):
+    """Report corpus means by offset, with zeros at masked boundary positions."""
+    kinds = ('fallback', 'peak_only', 'valley_only', 'peak_and_valley')
+    return [
+        dict(after_layer=site, offsets=[-2, -1, 0, 1, 2],
+             types={name: dict(centers=count, mean_weights=(weights / count).tolist() if count else None)
+                    for name, count, weights in zip(kinds, item['counts'].tolist(),
+                                                   item['sums'], strict=True)})
+        for site, item in sorted(stats.items())
+    ]
+
+
 def run(manifest_path, out):
     manifest = json.loads(manifest_path.read_text())
     entry = manifest['model']
@@ -194,13 +206,14 @@ def run(manifest_path, out):
         raise ValueError('Dataset order differs from the frozen corpus')
     write_json(out / 'progress.json', dict(status='warming_up', completed=0, total=N_UTTS, updated=now()))
     counts, lengths = Counter(), []
+    extrema_weights = {}
     rows = []
     fields = ['idx', 'uid', 'audio_seconds', 'phone_errors', 'reference_phones', 'PER', 'ref', 'hyp',
               'input_mel_frames', 'output_steps', 'layer_frames', *COMPONENTS, 'predictor_tokens', 'joiner_rows', 'joiner_calls']
     with torch.no_grad():
         for batch, _ in islice(loader, 10):
             model(batch)
-        observe(model, counts, lengths)
+        observe(model, counts, lengths, extrema_weights=extrema_weights)
         with (out / 'utterances.csv').open('x', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
@@ -243,6 +256,8 @@ def run(manifest_path, out):
                   counted_scope='linear, convolution, attention products, compression, and actual beam-search predictor/joiner matrices',
                   excluded_scope='feature extraction, normalization, softmax, activations, comparisons/sorting, memory access',
                   completed_at_utc=now(), verified_full_corpus=True)
+    if extrema_weights:
+        result['extrema_fusion_weights'] = summarize_extrema_weights(extrema_weights)
     write_json(out / 'result.json', result)
     write_json(out / 'progress.json', dict(status='complete', completed=N_UTTS, total=N_UTTS, updated=now()))
     print(json.dumps(totals), flush=True)

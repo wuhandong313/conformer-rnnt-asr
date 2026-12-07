@@ -20,8 +20,12 @@ Mixers
                           weight-predictor MLP (registered in the parent module).
 """
 
+from copy import deepcopy
+from typing import Optional
+
 import torch
 from torch import Tensor
+from torch.nn import functional as F
 
 
 class HardSelectMixer:
@@ -51,8 +55,7 @@ class SegmentAvgMixer:
 
 
 class LearnedWeightMixer(torch.nn.Module):
-    """Legacy learnable Hanning-window blending (moved verbatim from
-    ``DynamicCompression._hanning_smooth`` + weight-predictor MLP)."""
+    """Learn blend weights with a shared or extrema-specific predictor."""
 
     def __init__(
         self,
@@ -61,10 +64,16 @@ class LearnedWeightMixer(torch.nn.Module):
         weight_predictor_mode: str = "diff5",
         *,
         input_normalization: str = "none",
+        routing: str = "shared",
     ) -> None:
         super().__init__()
         self.window_size = window_size
         self.weight_predictor_mode = weight_predictor_mode
+        self.routing = routing
+        if routing not in ("shared", "extrema_type"):
+            raise ValueError("Unknown weight predictor routing")
+        if routing == "extrema_type" and (weight_predictor_mode != "five_frames" or window_size != 5):
+            raise ValueError("Extrema routing requires a five-frame weight predictor and window")
         if input_normalization not in ("none", "layer_norm"):
             raise ValueError("Unknown weight predictor input normalization")
         if input_normalization == "layer_norm" and weight_predictor_mode != "five_frames":
@@ -96,19 +105,54 @@ class LearnedWeightMixer(torch.nn.Module):
             raise ValueError(
                 f"Unknown weight_predictor_mode '{weight_predictor_mode}'"
             )
+        if routing == "extrema_type":
+            # Start all routes from the shared predictor's parameters without
+            # advancing the random state for the downstream encoder.
+            self.valley_head = deepcopy(self.weight_predictor[2])
+            self.overlap_head = deepcopy(self.weight_predictor[2])
 
-    def predict_weights(self, features: Tensor, valid: Tensor) -> Tensor:
+    def _extrema_logits(self, features: Tensor, valid: Tensor, center_types: Tensor) -> Tensor:
+        positions = valid.any(dim=-1).flatten().nonzero(as_tuple=True)[0]
+        inputs = features.reshape(-1, features.size(-1)).index_select(0, positions)
+        types = center_types.flatten().index_select(0, positions)
+        first, activation, peak_head = self.weight_predictor
+        hidden = activation(first(self.input_norm(inputs)))
+        logits = hidden.new_zeros((len(positions), self.window_size))
+        heads = (peak_head, self.valley_head, self.overlap_head)
+        for code, head in enumerate(heads, start=1):
+            group = (types == code).nonzero(as_tuple=True)[0]
+            logits.index_copy_(0, group, head(hidden.index_select(0, group)))
+
+        # A valid fallback center has no extremum type. Averaging the heads
+        # before the linear operation keeps one projection for that center.
+        fallback = (types == 0).nonzero(as_tuple=True)[0]
+        if fallback.numel():
+            weight = torch.stack(tuple(head.weight for head in heads)).mean(dim=0)
+            bias = torch.stack(tuple(head.bias for head in heads)).mean(dim=0)
+            logits.index_copy_(0, fallback, F.linear(hidden.index_select(0, fallback), weight, bias))
+
+        output = hidden.new_zeros((center_types.numel(), self.window_size))
+        return output.index_copy_(0, positions, logits).reshape_as(valid)
+
+    def predict_weights(self, features: Tensor, valid: Tensor, center_types: Optional[Tensor] = None) -> Tensor:
         """Normalize scores over the valid positions of each window."""
-        logits = self.weight_predictor(self.input_norm(features))
+        if self.routing == "extrema_type":
+            if center_types is None or center_types.shape != features.shape[:-1]:
+                raise ValueError("Extrema routing needs a type for every center")
+            logits = self._extrema_logits(features, valid, center_types)
+        else:
+            logits = self.weight_predictor(self.input_norm(features))
         masked = logits.masked_fill(~valid, -torch.inf)
         # A padded window has no valid position. Use finite scores before
         # softmax and explicitly give the entire window zero weight.
         masked = masked.masked_fill(~valid.any(dim=-1, keepdim=True), 0.0)
         return torch.softmax(masked, dim=-1).masked_fill(~valid, 0.0)
 
-    def mix(self, frames: Tensor, indices: Tensor, diff: Tensor, main_len: int) -> Tensor:
+    def mix(
+        self, frames: Tensor, indices: Tensor, diff: Tensor, main_len: int,
+        center_types: Optional[Tensor] = None,
+    ) -> Tensor:
         half_win = self.window_size // 2
-        N = len(indices)
 
         if self.weight_predictor_mode == "diff5":
             offsets = torch.tensor([-2, -1, 0, 1, 2], device=diff.device)
@@ -118,7 +162,7 @@ class LearnedWeightMixer(torch.nn.Module):
         elif self.weight_predictor_mode == "five_frames":
             offsets = torch.tensor([-2, -1, 0, 1, 2], device=frames.device)
             idx5 = (indices.unsqueeze(-1) + offsets).clamp(0, main_len - 1)
-            peak_features = frames[idx5].reshape(N, -1)  # (N, 5*F)
+            peak_features = frames[idx5].flatten(start_dim=1)  # (N, 5*F)
         else:  # single_frame
             peak_features = frames[indices]  # (N, F)
 
@@ -127,7 +171,7 @@ class LearnedWeightMixer(torch.nn.Module):
         offsets = torch.arange(-half_win, half_win + 1, device=frames.device)
         pos = indices.unsqueeze(-1) + offsets  # (N, W)
         valid = (pos >= 0) & (pos < main_len)
-        weights = self.predict_weights(peak_features, valid)
+        weights = self.predict_weights(peak_features, valid, center_types)
         windows = frames[pos.clamp(0, main_len - 1)]  # (N, W, F)
         return (windows * weights.unsqueeze(-1)).sum(dim=1)
 
@@ -151,7 +195,10 @@ def build_mixer(cfg: dict, feature_dim: int, window_size: int, weight_predictor_
             window_size=window_size,
             weight_predictor_mode=cfg.get("mode", weight_predictor_mode),
             input_normalization=cfg.get("input_normalization", "none"),
+            routing=cfg.get("routing", "shared"),
         )
     if "input_normalization" in cfg:
         raise ValueError("Input normalization requires a learned mixer")
+    if "routing" in cfg:
+        raise ValueError("Weight predictor routing requires a learned mixer")
     return MIXER_REGISTRY[mtype]()

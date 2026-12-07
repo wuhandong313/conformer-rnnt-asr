@@ -129,3 +129,86 @@ class FiveFrameMixerTests(unittest.TestCase):
                          "layer_norm")
         with self.assertRaisesRegex(ValueError, "compression definition"):
             old.on_load_checkpoint(checkpoint)
+
+    def test_extrema_routing_aligns_types_and_keeps_the_original_centers(self):
+        # Distances for the first row: [0,2,2,0,0,2,0,2,0].
+        # Frame 6 is selected by both the peak at 5 and the valley at 6.
+        signs = torch.tensor([1., 1., -1., 1., 1., 1., -1., -1., 1., 1.])
+        first = torch.stack((signs, torch.zeros_like(signs)), dim=-1)
+        frames = first.repeat(4, 1, 1)
+        lengths = torch.tensor([10, 4, 1, 0])
+        shared = compressor("reference", input_normalization="layer_norm")
+        reference = compressor("reference", input_normalization="layer_norm", routing="extrema_type")
+        batched = compressor("batched", input_normalization="layer_norm", routing="extrema_type")
+        batched.load_state_dict(reference.state_dict(), strict=True)
+
+        for module in (shared, reference, batched):
+            module.record_indices = True
+        _, shared_lengths = shared(frames, lengths)
+        self.assertEqual(shared.last_indices["centres"], [[2, 3, 6, 8], [0], [0], []])
+        diff = (first[1:] - first[:-1]).abs().sum(dim=-1)
+        with torch.no_grad():
+            indices, _, types = reference.detector.detect_typed(first, diff, diff.numpy(), len(first))
+        self.assertEqual(indices.tolist(), [2, 3, 6, 8])
+        self.assertEqual(types.tolist(), [1, 2, 3, 1])
+
+        inputs = [frames.clone().requires_grad_() for _ in range(2)]
+        outputs, gradients = [], []
+        for module, input in zip((reference, batched), inputs):
+            out, kept = module(input, lengths)
+            self.assertEqual(module.last_indices, shared.last_indices)
+            torch.testing.assert_close(kept, shared_lengths)
+            torch.testing.assert_close(out[2, 0], first[0])
+            self.assertEqual(out[3].count_nonzero().item(), 0)
+            outputs.append(out)
+            gradients.append(torch.autograd.grad(out.square().sum(), (input, *module.parameters())))
+        torch.testing.assert_close(outputs[0], outputs[1])
+        for a, b in zip(*gradients):
+            torch.testing.assert_close(a, b, rtol=2e-5, atol=2e-6)
+
+    def test_extrema_heads_recipe_only_changes_routing(self):
+        paths = ROOT / "configs"
+        prefix = "server_phone69_460h_placement_mel_mixer_"
+        shared = yaml.safe_load((paths / f"{prefix}layernorm_stride1_s42_e50.yaml").read_text())
+        routed = yaml.safe_load((paths / f"{prefix}extrema_heads_stride1_s42_e50.yaml").read_text())
+        comparison = copy.deepcopy(routed)
+        options = comparison["model"]["compression"]["stages"][0]["mixer"]
+        self.assertEqual(options.pop("routing"), "extrema_type")
+        self.assertNotEqual(comparison["paths"]["exp_dir"], shared["paths"]["exp_dir"])
+        comparison["paths"]["exp_dir"] = shared["paths"]["exp_dir"]
+        self.assertEqual(comparison, shared)
+        for cfg in (shared, routed):
+            cfg["paths"]["global_stats_path"] = str(ROOT / "assets/statistics/global_stats.json")
+        torch.manual_seed(42)
+        old = LibriSpeechRNNTModule.from_config(shared)
+        torch.manual_seed(42)
+        new = LibriSpeechRNNTModule.from_config(routed)
+        self.assertEqual(sum(p.numel() for p in new.parameters()) - sum(p.numel() for p in old.parameters()), 330)
+        new_state = new.state_dict()
+        for name, parameter in old.state_dict().items():
+            torch.testing.assert_close(parameter, new_state[name], rtol=0, atol=0)
+        checkpoint = {}
+        new.on_save_checkpoint(checkpoint)
+        new.on_load_checkpoint(checkpoint)
+        self.assertEqual(checkpoint["offline_native_definition"]["compression_stages"][0]["mixer"]["routing"],
+                         "extrema_type")
+        with self.assertRaisesRegex(ValueError, "compression definition"):
+            old.on_load_checkpoint(checkpoint)
+
+    def test_extrema_heads_have_independent_weights_and_handle_fallback(self):
+        mixer = compressor("reference", input_normalization="layer_norm", routing="extrema_type").mixer
+        heads = (mixer.weight_predictor[2], mixer.valley_head, mixer.overlap_head)
+        with torch.no_grad():
+            for index, head in enumerate(heads):
+                head.weight.zero_()
+                head.bias.zero_()
+                head.bias[index] = 3.
+        features = torch.arange(10, dtype=torch.float32).repeat(5, 1)
+        valid = torch.ones(5, 5, dtype=torch.bool)
+        valid[3, 0] = False
+        valid[4] = False
+        weights = mixer.predict_weights(features, valid, torch.tensor([1, 2, 3, 0, 0]))
+        self.assertEqual(weights[:3].argmax(dim=-1).tolist(), [0, 1, 2])
+        logits = torch.stack([head.bias for head in heads]).mean(0)
+        torch.testing.assert_close(weights[3], logits.masked_fill(~valid[3], -torch.inf).softmax(0))
+        torch.testing.assert_close(weights.sum(-1), torch.tensor([1., 1., 1., 1., 0.]))
