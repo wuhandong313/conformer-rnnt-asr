@@ -36,7 +36,9 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
         if (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
-                or detector.get("type") not in ("cosine_diff", "cosine_diff_peaks_only")
+                or detector.get("type") not in (
+                    "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_peaks",
+                )
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))

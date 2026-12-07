@@ -55,7 +55,7 @@ def stages(model):
         site = item['after_layer']
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
-        if item['detector']['type'] not in ('cosine_diff', 'cosine_diff_peaks_only'):
+        if item['detector']['type'] not in ('cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_peaks'):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')
@@ -163,6 +163,7 @@ def encoder_macs(model, trace):
         if n <= 1:  # Actual compressor bypasses the detector and mixer.
             continue
         width = model['input_dim'] if site == 0 else d
+        # All detectors compare one pair per edge. Context means are pointwise arithmetic.
         out['detector_dots'] += (n - 1) * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)

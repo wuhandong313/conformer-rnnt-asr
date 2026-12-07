@@ -60,6 +60,26 @@ def adjacent_cosine_distances(frames: Tensor) -> Tensor:
     return 1.0 - (unit[..., 1:, :] * unit[..., :-1, :]).sum(dim=-1)
 
 
+def context3_cosine_distances(frames: Tensor, lengths: Optional[Tensor] = None) -> Tensor:
+    """Compare the means of three frames on each side of every frame edge."""
+    if frames.dtype in (torch.float16, torch.bfloat16):
+        frames = frames.float()
+    time = frames.shape[-2]
+    if time < 2:
+        return frames.new_empty((*frames.shape[:-2], 0))
+    positions = torch.arange(-2, time + 2, device=frames.device).clamp_min(0)
+    if lengths is None:
+        padded = frames.index_select(-2, positions.clamp_max(time - 1))
+    else:
+        # Replicate the last valid frame of each utterance, including at its padding boundary.
+        last = lengths.to(device=frames.device, dtype=torch.long).sub(1).clamp_min(0)
+        indices = positions[None, :].minimum(last[:, None])
+        padded = frames.gather(1, indices[..., None].expand(-1, -1, frames.shape[-1]))
+    means = (padded[..., :-2, :] + padded[..., 1:-1, :] + padded[..., 2:, :]) / 3
+    unit = torch.nn.functional.normalize(means, dim=-1)
+    return 1.0 - (unit[..., :-3, :] * unit[..., 3:, :]).sum(dim=-1)
+
+
 class Detector:
     """Base class. Subclasses set ``fixed_rate`` and implement ``detect``."""
 
@@ -225,10 +245,13 @@ class CosineDiffPeaksDetector(Detector):
         """Return the usual indices and scores, with peak and valley bits per index."""
         return self._detect(frames, main_len, return_center_types=True)
 
+    def distance_curve(self, frames, lengths=None):
+        return adjacent_cosine_distances(frames)
+
     def _detect(self, frames, main_len, *, return_center_types):
         if self.feature_smoothing_alpha > 0:
             frames = smooth_feature_frames(frames[:main_len], self.feature_smoothing_alpha)
-        c = adjacent_cosine_distances(frames).cpu().numpy()
+        c = self.distance_curve(frames).cpu().numpy()
         if len(c) < 3:
             indices = torch.zeros(1, dtype=torch.long, device=frames.device)
             scores = torch.zeros(1, device=frames.device)
@@ -267,6 +290,13 @@ class CosineDiffPeaksOnlyDetector(CosineDiffPeaksDetector):
     """Keep the frame immediately after each local maximum of cosine distance."""
 
     peaks_only = True
+
+
+class CosineContext3PeaksDetector(CosineDiffPeaksOnlyDetector):
+    """Keep the right frame at every peak of the three-left/three-right change curve."""
+
+    def distance_curve(self, frames, lengths=None):
+        return context3_cosine_distances(frames, lengths)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -496,6 +526,7 @@ DETECTOR_REGISTRY = {
     "ple": PLEDetector,
     "cosine_diff": CosineDiffPeaksDetector,
     "cosine_diff_peaks_only": CosineDiffPeaksOnlyDetector,
+    "cosine_context3_peaks": CosineContext3PeaksDetector,
     "cosine_diff_savgol": CosineDiffPeaksDetector,
     "uniform": UniformDetector,
     "random": RandomDetector,

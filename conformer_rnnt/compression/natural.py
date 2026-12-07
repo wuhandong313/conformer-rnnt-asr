@@ -46,7 +46,9 @@ class NaturalPeakCompression(torch.nn.Module):
                 raise ValueError("Batched backend requires active cosine compression")
             return
         detector = detector or {"type": "cosine_diff"}
-        if detector["type"] not in {"raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only"}:
+        if detector["type"] not in {
+            "raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_peaks",
+        }:
             raise ValueError("Offline natural compression requires a peak/valley detector")
         self.detector = build_detector(detector)
         self.mixer = build_mixer(
@@ -59,7 +61,7 @@ class NaturalPeakCompression(torch.nn.Module):
             raise ValueError("Extrema-type routing requires the cosine_diff peak/valley detector")
         if execution_backend == "batched":
             if not isinstance(self.detector, CosineDiffPeaksDetector) or self.detector.preprocess != "none":
-                raise ValueError("Batched backend requires cosine_diff without distance-curve smoothing")
+                raise ValueError("Batched backend requires a cosine detector without distance-curve smoothing")
             if not isinstance(self.mixer, LearnedWeightMixer) or self.mixer.weight_predictor_mode != "five_frames":
                 raise ValueError("Batched backend requires a five_frames learned mixer")
             expected = 5 if self.mixer.weight_predictor_mode == "five_frames" else 9
@@ -74,6 +76,7 @@ class NaturalPeakCompression(torch.nn.Module):
                 input, lengths, self.mixer,
                 feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
                 peaks_only=self.detector.peaks_only,
+                distance_curve=self.detector.distance_curve,
             )
             stats = torch.stack((lengths.to(result_lengths.device), result_lengths)).detach().cpu().tolist()
             self.last_lengths = dict(input=stats[0], output=stats[1])
