@@ -1,9 +1,9 @@
-# WWZip Mel with all local peaks of left/right three-frame cosine change.
-# Paired recipe uses the original shared five-frame learned mixer.
+# All left/right three-frame change peaks with the Mel extrema-head mixer.
+# Adjacent-frame extrema assign the head at each selected center.
 paths:
   dataset_path: /test21/librispeech
   global_stats_path: /test21/librispeech/global_stats.json
-  exp_dir: /test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_placement_mel_context3_peaks_stride1_s42_e50
+  exp_dir: /test21/conformer-rnnt-asr/exp_phone69_460h_offline_native_placement_mel_context3_peaks_extrema_heads_stride1_s42_e50
   from_checkpoint: null
 tokenizer:
   type: phone69
@@ -26,6 +26,8 @@ model:
         type: cosine_context3_peaks
       mixer:
         type: learned
+        input_normalization: layer_norm
+        routing: extrema_type
       window_size: 5
       weight_predictor_mode: five_frames
   predictor:

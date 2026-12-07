@@ -295,8 +295,21 @@ class CosineDiffPeaksOnlyDetector(CosineDiffPeaksDetector):
 class CosineContext3PeaksDetector(CosineDiffPeaksOnlyDetector):
     """Keep the right frame at every peak of the three-left/three-right change curve."""
 
+    def __init__(self, preprocess: str = "none", feature_smoothing_alpha: float = 0.0):
+        super().__init__(preprocess, feature_smoothing_alpha)
+        self.adjacent_detector = CosineDiffPeaksDetector(preprocess, feature_smoothing_alpha)
+
     def distance_curve(self, frames, lengths=None):
         return context3_cosine_distances(frames, lengths)
+
+    def detect_typed(self, frames, diff, diff_np, main_len):
+        indices, scores = self.detect(frames, diff, diff_np, main_len)
+        original_indices, _, original_types = self.adjacent_detector.detect_typed(
+            frames, diff, diff_np, main_len,
+        )
+        types_by_frame = original_types.new_full((main_len,), CENTER_FALLBACK)
+        types_by_frame[original_indices] = original_types
+        return indices, scores, types_by_frame[indices]
 
 
 # ═══════════════════════════════════════════════════════════════════════════

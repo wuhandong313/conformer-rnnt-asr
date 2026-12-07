@@ -8,13 +8,15 @@ from scipy.signal import find_peaks
 import torch
 import yaml
 
-from conformer_rnnt.compression.detectors import build_detector, context3_cosine_distances
+from conformer_rnnt.compression.detectors import (
+    adjacent_cosine_distances, build_detector, context3_cosine_distances,
+)
 from conformer_rnnt.compression.stages import CompressionSchedule, placement_options_from_config
 
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
-NEW_RECIPE = "server_phone69_460h_placement_mel_context3_peaks_stride1_s42_e50.yaml"
-BASE_RECIPE = "server_phone69_460h_placement_mel_stride1_s42_e50.yaml"
+NEW_RECIPE = "server_phone69_460h_placement_mel_context3_peaks_extrema_heads_stride1_s42_e50.yaml"
+BASE_RECIPE = "server_phone69_460h_placement_mel_mixer_extrema_heads_stride1_s42_e50.yaml"
 DETECTOR = {"type": "cosine_context3_peaks"}
 
 
@@ -45,13 +47,34 @@ class Context3PeakTests(unittest.TestCase):
         indices, _ = detector.detect(frames[:3], None, None, 3)
         self.assertEqual(indices.tolist(), [0])
 
+    def test_context_centers_receive_adjacent_extrema_types(self):
+        frames = torch.randn((500, 8), generator=torch.Generator().manual_seed(32))
+        detector = build_detector(DETECTOR)
+        chosen, _ = detector.detect(frames, None, None, len(frames))
+        typed, _, types = detector.detect_typed(frames, None, None, len(frames))
+        raw = adjacent_cosine_distances(frames).numpy()
+        expected = np.zeros(len(frames), dtype=np.int64)
+        expected[find_peaks(raw)[0] + 1] |= 1
+        expected[find_peaks(-raw)[0]] |= 2
+        self.assertEqual(set(types.tolist()), {0, 1, 2, 3})
+        torch.testing.assert_close(typed, chosen)
+        np.testing.assert_array_equal(types.numpy(), expected[chosen.numpy()])
+
     def test_padded_batch_preserves_valid_centers_and_fusion(self):
         generator = torch.Generator().manual_seed(177)
         data = torch.randn((5, 24, 6), generator=generator)
         lengths = torch.tensor([24, 11, 4, 1, 0])
-        stage = {"after_layer": 0, "detector": DETECTOR}
+        stage = {
+            "after_layer": 0,
+            "detector": DETECTOR,
+            "mixer": {"type": "learned", "input_normalization": "layer_norm", "routing": "extrema_type"},
+        }
         reference = CompressionSchedule([stage], 2, 6, 6)
         batched = CompressionSchedule([stage], 2, 6, 6, execution_backend="batched")
+        with torch.no_grad():
+            mixer = reference.stages[0].mixer
+            mixer.valley_head.bias.add_(torch.linspace(1, 0, 5))
+            mixer.overlap_head.bias.add_(torch.linspace(0, 1, 5))
         batched.load_state_dict(reference.state_dict())
         for module in (reference, batched):
             module.record_indices = True
@@ -68,6 +91,7 @@ class Context3PeakTests(unittest.TestCase):
         changed = yaml.safe_load((CONFIGS / NEW_RECIPE).read_text())
         placement = placement_options_from_config(changed["model"])
         self.assertEqual(placement["compression_stages"][0]["detector"]["type"], DETECTOR["type"])
+        self.assertEqual(placement["compression_stages"][0]["mixer"]["routing"], "extrema_type")
         self.assertNotEqual(changed["paths"]["exp_dir"], original["paths"]["exp_dir"])
         changed["paths"]["exp_dir"] = original["paths"]["exp_dir"]
         changed["model"]["compression"]["stages"][0]["detector"] = (

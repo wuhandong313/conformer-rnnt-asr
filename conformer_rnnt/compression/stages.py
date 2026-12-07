@@ -55,8 +55,10 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             routing = mixer["routing"]
             if mixer["type"] != "learned" or routing not in ("shared", "extrema_type"):
                 raise ValueError("Placement routing requires a learned mixer and shared or extrema_type")
-            if routing == "extrema_type" and detector["type"] != "cosine_diff":
-                raise ValueError("Extrema-type routing requires the cosine_diff peak/valley detector")
+            if routing == "extrema_type" and detector["type"] not in (
+                "cosine_diff", "cosine_context3_peaks",
+            ):
+                raise ValueError("Extrema-type routing requires adjacent-cosine peak/valley labels")
             if routing == "shared":
                 del mixer["routing"]
         radius = stage.get("neighborhood_radius", 0)

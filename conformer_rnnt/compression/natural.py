@@ -10,7 +10,9 @@ import torch
 from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
 
-from conformer_rnnt.compression.detectors import build_detector, CosineDiffPeaksDetector
+from conformer_rnnt.compression.detectors import (
+    CosineContext3PeaksDetector, CosineDiffPeaksDetector, build_detector,
+)
 from conformer_rnnt.compression.mixers import build_mixer, LearnedWeightMixer
 from conformer_rnnt.compression.batched_cosine import batched_natural_cosine_fusion
 
@@ -57,8 +59,8 @@ class NaturalPeakCompression(torch.nn.Module):
         self._route_extrema = (
             isinstance(self.mixer, LearnedWeightMixer) and self.mixer.routing == "extrema_type"
         )
-        if self._route_extrema and detector["type"] != "cosine_diff":
-            raise ValueError("Extrema-type routing requires the cosine_diff peak/valley detector")
+        if self._route_extrema and detector["type"] not in {"cosine_diff", "cosine_context3_peaks"}:
+            raise ValueError("Extrema-type routing requires adjacent-cosine peak/valley labels")
         if execution_backend == "batched":
             if not isinstance(self.detector, CosineDiffPeaksDetector) or self.detector.preprocess != "none":
                 raise ValueError("Batched backend requires a cosine detector without distance-curve smoothing")
@@ -77,6 +79,9 @@ class NaturalPeakCompression(torch.nn.Module):
                 feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
                 peaks_only=self.detector.peaks_only,
                 distance_curve=self.detector.distance_curve,
+                route_from_adjacent=self._route_extrema and isinstance(
+                    self.detector, CosineContext3PeaksDetector,
+                ),
             )
             stats = torch.stack((lengths.to(result_lengths.device), result_lengths)).detach().cpu().tolist()
             self.last_lengths = dict(input=stats[0], output=stats[1])

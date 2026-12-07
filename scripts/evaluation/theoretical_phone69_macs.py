@@ -163,8 +163,11 @@ def encoder_macs(model, trace):
         if n <= 1:  # Actual compressor bypasses the detector and mixer.
             continue
         width = model['input_dim'] if site == 0 else d
-        # All detectors compare one pair per edge. Context means are pointwise arithmetic.
-        out['detector_dots'] += (n - 1) * width
+        # Context means are pointwise arithmetic. Context selection with extrema
+        # routing also compares adjacent frames to determine each center's type.
+        routed_context = (schedule[site]['detector']['type'] == 'cosine_context3_peaks'
+                          and schedule[site]['mixer'].get('routing') == 'extrema_type')
+        out['detector_dots'] += (n - 1) * width * (2 if routed_context else 1)
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)
             # Each center evaluates the shared hidden layer and one output
