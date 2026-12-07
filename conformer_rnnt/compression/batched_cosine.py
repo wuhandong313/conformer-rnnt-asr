@@ -5,7 +5,7 @@ plateau midpoints, peak+1 mapping, natural cardinality and fallback frame 0.
 No target retention rate, threshold, or context partition is introduced.
 """
 
-from typing import Tuple, Union
+from typing import Callable, Optional, Tuple, Union
 
 import torch
 from torch import Tensor
@@ -78,7 +78,7 @@ def frame_mask_from_cosine_distances(
 
 def batched_natural_cosine_fusion(
     input: Tensor, lengths: Tensor, mixer, feature_smoothing_alpha: float = 0.0,
-    *, peaks_only: bool = False,
+    *, peaks_only: bool = False, distance_curve: Optional[Callable] = None,
 ):
     """Return compressed features, lengths, and selected mask.
 
@@ -119,7 +119,8 @@ def batched_natural_cosine_fusion(
         detection_input = input
         if feature_smoothing_alpha > 0:
             detection_input = smooth_feature_frames(input, feature_smoothing_alpha, lengths)
-        distances = adjacent_cosine_distances(detection_input)
+        distances = (adjacent_cosine_distances(detection_input) if distance_curve is None
+                     else distance_curve(detection_input, lengths))
         frame_types = None
         if getattr(mixer, 'routing', 'shared') == 'extrema_type':
             frame_mask, frame_types = frame_mask_from_cosine_distances(
