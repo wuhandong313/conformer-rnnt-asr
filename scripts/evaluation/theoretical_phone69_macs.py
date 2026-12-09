@@ -55,7 +55,8 @@ def stages(model):
         site = item['after_layer']
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
-        if item['detector']['type'] not in ('cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema'):
+        if item['detector']['type'] not in (
+                'cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema', 'cosine_diff_threshold'):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')

@@ -40,7 +40,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     import torch
     from torch.nn import Linear
     from torchaudio.models.conformer import ConformerLayer
-    from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector
+    from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector, CosineDiffThresholdDetector
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
 
@@ -66,8 +66,8 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     def compression_hook(module, inputs, output):
         if module.passthrough:
             return
-        if not isinstance(module.detector, CosineDiffPeaksDetector):
-            raise ValueError("The counter expects the archived cosine-extrema detector")
+        if not isinstance(module.detector, (CosineDiffPeaksDetector, CosineDiffThresholdDetector)):
+            raise ValueError("The counter expects a supported cosine detector")
         if module.execution_backend != "reference":
             raise ValueError("This counter covers the archived reference compression backend")
         n = int(inputs[1].item())

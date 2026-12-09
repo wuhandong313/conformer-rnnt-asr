@@ -34,6 +34,7 @@ Compression style), plus fixed-rate selectors uniform / random / energy /
 topk-diff / maxpool / avgpool / MMDP.
 """
 
+import math
 from typing import Optional, Tuple
 
 import numpy as np
@@ -299,6 +300,53 @@ class CosineContext3ExtremaDetector(CosineDiffPeaksDetector):
         return context3_cosine_distances(frames, lengths)
 
 
+def standardized_cosine_diff(distances: Tensor, lengths: Tensor) -> Tensor:
+    """Population z-score of the valid adjacent distances of each utterance.
+
+    lengths counts frames, not edges. Padding and nearly constant curves score zero.
+    """
+    if distances.dtype in (torch.float16, torch.bfloat16):
+        distances = distances.float()
+    n = (lengths.to(device=distances.device, dtype=torch.long) - 1).clamp_min(0)[:, None]
+    valid = torch.arange(distances.size(1), device=distances.device) < n
+    distances = distances.masked_fill(~valid, 0)
+    denom = n.clamp_min(1)
+    mean = distances.sum(dim=1, keepdim=True) / denom
+    centered = (distances - mean).masked_fill(~valid, 0)
+    std = (centered.square().sum(dim=1, keepdim=True) / denom).sqrt()
+    return torch.where(std > 1e-6, centered / std.clamp_min(1e-6), 0.0)
+
+
+class CosineDiffThresholdDetector(Detector):
+    """Select the right frame of every edge outside two fixed z thresholds."""
+
+    def __init__(self, low_z: float, high_z: float):
+        if any(type(x) not in (int, float) or not math.isfinite(x) for x in (low_z, high_z)):
+            raise ValueError("Diff thresholds must be finite numbers")
+        if not low_z < 0 < high_z:
+            raise ValueError("Diff thresholds must satisfy low_z < 0 < high_z")
+        self.low_z = float(low_z)
+        self.high_z = float(high_z)
+
+    def mask_from_scores(self, scores: Tensor, lengths: Tensor) -> Tensor:
+        lengths = lengths.to(scores.device)
+        valid = torch.arange(scores.size(1), device=scores.device) < (lengths[:, None] - 1)
+        edges = valid & ((scores < self.low_z) | (scores > self.high_z))
+        # Only an empty selection in a nonempty utterance uses the first frame.
+        first = (lengths > 0) & ~edges.any(dim=1)
+        return torch.cat((first[:, None], edges), dim=1)
+
+    def frame_mask(self, distances: Tensor, lengths: Tensor) -> Tensor:
+        return self.mask_from_scores(standardized_cosine_diff(distances, lengths), lengths)
+
+    def detect(self, frames, diff, diff_np, main_len):
+        lengths = torch.tensor([main_len], device=frames.device)
+        distances = adjacent_cosine_distances(frames[:main_len]).unsqueeze(0)
+        scores = standardized_cosine_diff(distances, lengths)
+        indices = torch.where(self.mask_from_scores(scores, lengths)[0])[0]
+        return indices, torch.nn.functional.pad(scores[0].abs(), (1, 0))[indices]
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Fixed-rate detectors (fixed_rate=True)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -527,6 +575,7 @@ DETECTOR_REGISTRY = {
     "cosine_diff": CosineDiffPeaksDetector,
     "cosine_diff_peaks_only": CosineDiffPeaksOnlyDetector,
     "cosine_context3_extrema": CosineContext3ExtremaDetector,
+    "cosine_diff_threshold": CosineDiffThresholdDetector,
     "cosine_diff_savgol": CosineDiffPeaksDetector,
     "uniform": UniformDetector,
     "random": RandomDetector,
@@ -550,6 +599,11 @@ def build_detector(cfg: dict, keep_rate: Optional[float] = None) -> Detector:
     params = dict(cfg.get("params", {}))
     if dtype not in DETECTOR_REGISTRY:
         raise ValueError(f"Unknown detector type '{dtype}'; known: {sorted(DETECTOR_REGISTRY)}")
+    if dtype == "cosine_diff_threshold":
+        if (set(cfg) - {"type", "params", "preprocess"} or cfg.get("preprocess", "none") != "none"
+                or keep_rate is not None or set(params) != {"low_z", "high_z"}):
+            raise ValueError("Diff threshold selection accepts only fixed low_z and high_z")
+        return CosineDiffThresholdDetector(**params)
     if dtype in ("raw", "fir", "savgol"):
         return FindPeaksDetector(dtype)
     if dtype == "cosine_diff_savgol":

@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 import torch
 
+from conformer_rnnt.compression.detectors import build_detector
 from conformer_rnnt.compression.natural import NaturalPeakCompression
 
 
@@ -34,7 +35,9 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             raise ValueError("Compression stages must have unique, increasing after_layer values")
         previous = layer
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
-        if (not isinstance(detector, dict)
+        if isinstance(detector, dict) and detector.get("type") == "cosine_diff_threshold":
+            build_detector(detector)  # Validate and preserve the calibrated thresholds in checkpoints.
+        elif (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
                 or detector.get("type") not in (
                     "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
@@ -76,7 +79,7 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             learned_options = {"window_size": 5, "weight_predictor_mode": "five_frames"}
         normalized.append({
             "after_layer": layer,
-            "detector": {"type": detector["type"], "preprocess": "none"},
+            "detector": {**detector, "preprocess": "none"},
             "mixer": mixer,
             "neighborhood_radius": radius,
             **learned_options,

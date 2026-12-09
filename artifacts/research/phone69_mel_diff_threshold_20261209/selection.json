@@ -1,0 +1,386 @@
+{
+  "target_frame_retention": 0.25,
+  "normalization": "Within utterance over valid adjacent cosine distances; population z, std<=1e-6 mapped to zero",
+  "center": "Right frame for either tail; frame zero only when no edge passes",
+  "calibration": "Pooled dev edges; five fixed tail splits; max 5-frame window coverage within 0.25 percentage points of target",
+  "config_sha256": "bf38eec3c3c30969863004fd0b2050e0524124fc1da2296c786ff028894c539b",
+  "mel_stats_sha256": "427417ae8b708249880203608b6be4c197aa964e077a280d4df0d696e06bdb4d",
+  "runtime": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "torch": "2.8.0",
+    "torchaudio": "2.8.0"
+  },
+  "dev_candidates": [
+    {
+      "utterances": 2703,
+      "audio_seconds": 19396.12075,
+      "input_frames": 1941719,
+      "selected_frames": 485431,
+      "frame_retention": 0.2500006437594729,
+      "input_per_output": 3.9999896998749565,
+      "selected_frames_per_audio_second": 25.027220971492458,
+      "utterance_retention_mean": 0.24806249508248585,
+      "utterance_retention_percentiles": {
+        "p05": 0.15364136287460256,
+        "p50": 0.2077922077922078,
+        "p95": 0.4616035326665249
+      },
+      "five_frame_coverage": 0.554946416036512,
+      "covered_input_frames": 1077550,
+      "p95_longest_uncovered_run_frames": 79.0,
+      "max_uncovered_run_frames": 175,
+      "standard_30s_output_frames": 750,
+      "standard_30s_encoder_fusion_gmac": 4.338516,
+      "low_z": -0.588243,
+      "high_z": 0.174167,
+      "low_hits": 97086,
+      "high_hits": 388345,
+      "fallback_utterances": 0,
+      "calibration_low_tail_share": 0.2
+    },
+    {
+      "utterances": 2703,
+      "audio_seconds": 19396.12075,
+      "input_frames": 1941719,
+      "selected_frames": 485429,
+      "frame_retention": 0.24999961374431626,
+      "input_per_output": 4.000006180100488,
+      "selected_frames_per_audio_second": 25.02711785809026,
+      "utterance_retention_mean": 0.24532047407155344,
+      "utterance_retention_percentiles": {
+        "p05": 0.11197220077220077,
+        "p50": 0.22002085505735142,
+        "p95": 0.4622093862815884
+      },
+      "five_frame_coverage": 0.5651991869060353,
+      "covered_input_frames": 1097458,
+      "p95_longest_uncovered_run_frames": 83.0,
+      "max_uncovered_run_frames": 163,
+      "standard_30s_output_frames": 750,
+      "standard_30s_encoder_fusion_gmac": 4.338516,
+      "low_z": -0.544414,
+      "high_z": 0.394746,
+      "low_hits": 194171,
+      "high_hits": 291258,
+      "fallback_utterances": 0,
+      "calibration_low_tail_share": 0.4
+    },
+    {
+      "utterances": 2703,
+      "audio_seconds": 19396.12075,
+      "input_frames": 1941719,
+      "selected_frames": 485433,
+      "frame_retention": 0.2500016737746296,
+      "input_per_output": 3.9999732197852227,
+      "selected_frames_per_audio_second": 25.02732408489466,
+      "utterance_retention_mean": 0.2439840049304458,
+      "utterance_retention_percentiles": {
+        "p05": 0.09232959211606899,
+        "p50": 0.23052959501557632,
+        "p95": 0.4591930900549055
+      },
+      "five_frame_coverage": 0.5644740562357375,
+      "covered_input_frames": 1096050,
+      "p95_longest_uncovered_run_frames": 86.0,
+      "max_uncovered_run_frames": 192,
+      "standard_30s_output_frames": 750,
+      "standard_30s_encoder_fusion_gmac": 4.338516,
+      "low_z": -0.527737,
+      "high_z": 0.556571,
+      "low_hits": 242718,
+      "high_hits": 242715,
+      "fallback_utterances": 0,
+      "calibration_low_tail_share": 0.5
+    },
+    {
+      "utterances": 2703,
+      "audio_seconds": 19396.12075,
+      "input_frames": 1941719,
+      "selected_frames": 485431,
+      "frame_retention": 0.2500006437594729,
+      "input_per_output": 3.9999896998749565,
+      "selected_frames_per_audio_second": 25.027220971492458,
+      "utterance_retention_mean": 0.24277677280476212,
+      "utterance_retention_percentiles": {
+        "p05": 0.07338272778329805,
+        "p50": 0.24124513618677043,
+        "p95": 0.4493452251036727
+      },
+      "five_frame_coverage": 0.5595691240596605,
+      "covered_input_frames": 1086526,
+      "p95_longest_uncovered_run_frames": 89.0,
+      "max_uncovered_run_frames": 192,
+      "standard_30s_output_frames": 750,
+      "standard_30s_encoder_fusion_gmac": 4.338516,
+      "low_z": -0.51282,
+      "high_z": 0.77881,
+      "low_hits": 291259,
+      "high_hits": 194172,
+      "fallback_utterances": 0,
+      "calibration_low_tail_share": 0.6
+    },
+    {
+      "utterances": 2703,
+      "audio_seconds": 19396.12075,
+      "input_frames": 1941719,
+      "selected_frames": 485431,
+      "frame_retention": 0.2500006437594729,
+      "input_per_output": 3.9999896998749565,
+      "selected_frames_per_audio_second": 25.027220971492458,
+      "utterance_retention_mean": 0.24132836551177309,
+      "utterance_retention_percentiles": {
+        "p05": 0.038461538461538464,
+        "p50": 0.25984251968503935,
+        "p95": 0.4232396200208344
+      },
+      "five_frame_coverage": 0.5295117367652065,
+      "covered_input_frames": 1028163,
+      "p95_longest_uncovered_run_frames": 99.0,
+      "max_uncovered_run_frames": 214,
+      "standard_30s_output_frames": 750,
+      "standard_30s_encoder_fusion_gmac": 4.338516,
+      "low_z": -0.485793,
+      "high_z": 1.64724,
+      "low_hits": 388345,
+      "high_hits": 97086,
+      "fallback_utterances": 0,
+      "calibration_low_tail_share": 0.8
+    }
+  ],
+  "dev_selected": {
+    "utterances": 2703,
+    "audio_seconds": 19396.12075,
+    "input_frames": 1941719,
+    "selected_frames": 485429,
+    "frame_retention": 0.24999961374431626,
+    "input_per_output": 4.000006180100488,
+    "selected_frames_per_audio_second": 25.02711785809026,
+    "utterance_retention_mean": 0.24532047407155344,
+    "utterance_retention_percentiles": {
+      "p05": 0.11197220077220077,
+      "p50": 0.22002085505735142,
+      "p95": 0.4622093862815884
+    },
+    "five_frame_coverage": 0.5651991869060353,
+    "covered_input_frames": 1097458,
+    "p95_longest_uncovered_run_frames": 83.0,
+    "max_uncovered_run_frames": 163,
+    "standard_30s_output_frames": 750,
+    "standard_30s_encoder_fusion_gmac": 4.338516,
+    "low_z": -0.544414,
+    "high_z": 0.394746,
+    "low_hits": 194171,
+    "high_hits": 291258,
+    "fallback_utterances": 0,
+    "calibration_low_tail_share": 0.4
+  },
+  "dev_extrema": {
+    "utterances": 2703,
+    "audio_seconds": 19396.12075,
+    "input_frames": 1941719,
+    "selected_frames": 768832,
+    "frame_retention": 0.39595430646761964,
+    "input_per_output": 2.5255439419795223,
+    "selected_frames_per_audio_second": 39.63844161982752,
+    "utterance_retention_mean": 0.39660029544210373,
+    "utterance_retention_percentiles": {
+      "p05": 0.370065438595242,
+      "p50": 0.3969849246231156,
+      "p95": 0.42163359941360107
+    },
+    "five_frame_coverage": 0.9800877469911969,
+    "covered_input_frames": 1903055,
+    "p95_longest_uncovered_run_frames": 5.0,
+    "max_uncovered_run_frames": 55,
+    "standard_30s_output_frames": 1188,
+    "standard_30s_encoder_fusion_gmac": 8.204149824
+  },
+  "dev_audit": {
+    "uid_order_sha256": "60683b42a77d2cc04dd40b52132d2d8efd7254fa4cd659ba7cee7bf90f1bfadc"
+  },
+  "test_selected": {
+    "utterances": 2620,
+    "audio_seconds": 19452.480625,
+    "input_frames": 1947238,
+    "selected_frames": 449360,
+    "frame_retention": 0.23076788764393463,
+    "input_per_output": 4.333358554388464,
+    "selected_frames_per_audio_second": 23.1003957110997,
+    "utterance_retention_mean": 0.22744470699990207,
+    "utterance_retention_percentiles": {
+      "p05": 0.11214550435062842,
+      "p50": 0.2014271229404309,
+      "p95": 0.42475117637728665
+    },
+    "five_frame_coverage": 0.5362960254473259,
+    "covered_input_frames": 1044296,
+    "p95_longest_uncovered_run_frames": 87.04999999999973,
+    "max_uncovered_run_frames": 185,
+    "standard_30s_output_frames": 693,
+    "standard_30s_encoder_fusion_gmac": 3.907684464,
+    "low_z": -0.544414,
+    "high_z": 0.394746,
+    "low_hits": 165320,
+    "high_hits": 284040,
+    "fallback_utterances": 0,
+    "corpus_encoder_fusion_gmac_per_audio_second": 0.10712418452800798
+  },
+  "test_extrema": {
+    "utterances": 2620,
+    "audio_seconds": 19452.480625,
+    "input_frames": 1947238,
+    "selected_frames": 764950,
+    "frame_retention": 0.3928384717225116,
+    "input_per_output": 2.545575527812275,
+    "selected_frames_per_audio_second": 39.3240335125639,
+    "utterance_retention_mean": 0.393071664403057,
+    "utterance_retention_percentiles": {
+      "p05": 0.3668085969799508,
+      "p50": 0.39359752066115705,
+      "p95": 0.4176331871927726
+    },
+    "five_frame_coverage": 0.9768251235853039,
+    "covered_input_frames": 1902111,
+    "p95_longest_uncovered_run_frames": 8.0,
+    "max_uncovered_run_frames": 66,
+    "standard_30s_output_frames": 1179,
+    "standard_30s_encoder_fusion_gmac": 8.114834832
+  },
+  "test_audit": {
+    "uid_order_sha256": "ad23867bf9cc7446ce28d7e0abed7086f245c34bf27872fe04f490b9bdbb0684",
+    "encoder_component_macs": {
+      "encoder_weights": 1711162880000,
+      "attention_products": 347183150080,
+      "projections": 19326074880,
+      "fusion_mlp": 5823705600,
+      "detector_dots": 155569440,
+      "fusion_weighted_sum": 179744000
+    },
+    "verified_layers": 10,
+    "verified_utterances": 2620
+  },
+  "mac_scope": "Encoder and fusion major MACs; excludes feature extraction, normalization, comparisons, activations and decoder.",
+  "test_mfa": {
+    "manifest_sha256": "1ac8123905d223c78be74d74c93c03cc131bba454ecafb331985af938449b38d",
+    "utterances": 2620,
+    "speakers": 40,
+    "reference": {
+      "phones": 189482,
+      "short_phones": 39122,
+      "center": 189482,
+      "boundary": 179565,
+      "audio_ms": 19452480.625
+    },
+    "acoustic_support_hits": {
+      "threshold": {
+        "selected_frames": {
+          "phones": 163467,
+          "short_phones": 32389,
+          "boundary": 104416,
+          "center": 75363,
+          "audio_ms": 7275370.25
+        },
+        "fusion_frames": {
+          "phones": 174138,
+          "short_phones": 35351,
+          "boundary": 139841,
+          "center": 126275,
+          "audio_ms": 11736067.625
+        }
+      },
+      "extrema": {
+        "selected_frames": {
+          "phones": 189370,
+          "short_phones": 39022,
+          "boundary": 155871,
+          "center": 154882,
+          "audio_ms": 15505610.0625
+        },
+        "fusion_frames": {
+          "phones": 189482,
+          "short_phones": 39122,
+          "boundary": 179208,
+          "center": 188902,
+          "audio_ms": 19296453.0625
+        }
+      }
+    },
+    "one_to_one_20ms": {
+      "low": {
+        "boundary": {
+          "hits": 25173,
+          "points": 165320,
+          "targets": 179565,
+          "precision": 0.15226832809097507,
+          "recall": 0.1401887895748058,
+          "f1": 0.14597909448076896
+        },
+        "center": {
+          "hits": 29564,
+          "points": 165320,
+          "targets": 189482,
+          "precision": 0.17882893781756592,
+          "recall": 0.15602537444189948,
+          "f1": 0.1666506953173883
+        }
+      },
+      "high": {
+        "boundary": {
+          "hits": 111214,
+          "points": 284040,
+          "targets": 179565,
+          "precision": 0.3915434445852697,
+          "recall": 0.619352323671094,
+          "f1": 0.4797791223131761
+        },
+        "center": {
+          "hits": 77590,
+          "points": 284040,
+          "targets": 189482,
+          "precision": 0.27316575130263343,
+          "recall": 0.409484805944628,
+          "f1": 0.3277144462136923
+        }
+      },
+      "threshold": {
+        "boundary": {
+          "hits": 125587,
+          "points": 449360,
+          "targets": 179565,
+          "precision": 0.2794797044685775,
+          "recall": 0.6993957619803414,
+          "f1": 0.3993703541757761
+        },
+        "center": {
+          "hits": 103763,
+          "points": 449360,
+          "targets": 189482,
+          "precision": 0.23091285383656757,
+          "recall": 0.547614021384617,
+          "f1": 0.3248471453035336
+        }
+      },
+      "extrema": {
+        "boundary": {
+          "hits": 175870,
+          "points": 764950,
+          "targets": 179565,
+          "precision": 0.22991045166350743,
+          "recall": 0.9794224932475705,
+          "f1": 0.37240276755795304
+        },
+        "center": {
+          "hits": 184526,
+          "points": 764950,
+          "targets": 189482,
+          "precision": 0.241226223936205,
+          "recall": 0.9738444812699887,
+          "f1": 0.38667186347482063
+        }
+      }
+    },
+    "acoustic_window_ms": 25.0,
+    "fusion_window_ms": 65.0
+  }
+}
