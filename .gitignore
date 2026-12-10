@@ -96,3 +96,7 @@ remote-access.md
 !/artifacts/evaluations/phone69_remaining_local_cpu_20261121/*/attempt_*/run.log
 /artifacts/evaluations/phone69_remaining_local_cpu_20261121/controller.lock
 /artifacts/evaluations/phone69_remaining_local_cpu_20261121/runtime_lib/
+
+# Locally unpacked copies of the two archived training transcriptions.
+/phone69_sources/train_clean_100/phone69.trans.txt
+/phone69_sources/train_clean_360/phone69.trans.txt
