@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 import torch
 
 from conformer_rnnt.compression.detectors import build_detector
+from conformer_rnnt.compression.coverage_gate import CoverageGate
 from conformer_rnnt.compression.natural import NaturalPeakCompression
 
 
@@ -45,6 +46,20 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
+        if isinstance(mixer, dict) and mixer.get("type") == "coverage_gate":
+            fraction = mixer.get("candidate_fraction")
+            if (set(mixer) != {"type", "candidate_fraction"}
+                    or type(fraction) not in (int, float) or not 0 < fraction <= 1
+                    or detector["type"] != "cosine_diff" or stage.get("window_size") != 7
+                    or stage.get("weight_predictor_mode") != "frames_and_distances"
+                    or stage.get("neighborhood_radius", 0) != 0):
+                raise ValueError("Coverage gate requires seven frames, adjacent cosine and a candidate fraction")
+            normalized.append({
+                "after_layer": layer, "detector": {**detector, "preprocess": "none"},
+                "mixer": mixer, "window_size": 7, "weight_predictor_mode": "frames_and_distances",
+                "neighborhood_radius": 0,
+            })
+            continue
         if (not isinstance(mixer, dict) or mixer.get("type") not in ("learned", "hard")
                 or set(mixer) - {"type", "input_normalization", "routing"}):
             raise ValueError("Placement stages support learned five_frames or hard frame retention")
@@ -130,6 +145,9 @@ class CompressionSchedule(torch.nn.Module):
                 **stage, "feature_dim": dim,
                 "input_domain": "model_mel_input" if stage["after_layer"] == 0 else "encoder",
             })
+            if stage["mixer"]["type"] == "coverage_gate":
+                modules.append(CoverageGate(dim, stage["mixer"]["candidate_fraction"]))
+                continue
             modules.append(NaturalPeakCompression(
                 detector=stage["detector"], mixer=stage["mixer"], feature_dim=dim,
                 window_size=stage.get("window_size", 5),
@@ -138,6 +156,7 @@ class CompressionSchedule(torch.nn.Module):
                 execution_backend=execution_backend,
             ))
         self.stages = torch.nn.ModuleList(modules)
+        self.has_gate = any(isinstance(stage, CoverageGate) for stage in modules)
         self._index = {stage["after_layer"]: i for i, stage in enumerate(self.definitions)}
         self.last_lengths = None
         # Opt-in index traces are observations, never an input to the selector.
@@ -167,6 +186,8 @@ class CompressionSchedule(torch.nn.Module):
             "candidates": list(module.last_candidate_lengths),
             "output": list(module.last_lengths["output"]),
         })
+        if isinstance(module, CoverageGate):
+            self.last_lengths["stages"][-1]["protected"] = list(module.last_anchor_lengths)
         if self.record_indices:
             self.last_indices.append({"after_layer": layer, **module.last_indices})
         return output, result

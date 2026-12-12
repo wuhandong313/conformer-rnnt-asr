@@ -77,7 +77,8 @@ def verify_model(root, name, attempt_name='attempt_01'):
                 raise ValueError('Negative major MAC count')
             components[key] += value
         traces.append(dict(uid=row['uid'], layer_frames=json.loads(row['layer_frames']),
-                           output_steps=int(row['output_steps'])))
+                           output_steps=int(row['output_steps']),
+                           candidate_counts=json.loads(row.get('candidate_counts', '{}'))))
     if phones != 189023 or errors != result['phone_errors'] or components != result['components_macs']:
         raise ValueError('Corpus totals disagree with the persisted result')
     if result['reference_phones'] != phones or not math.isclose(result['corpus_PER'], errors / phones, abs_tol=1e-15):

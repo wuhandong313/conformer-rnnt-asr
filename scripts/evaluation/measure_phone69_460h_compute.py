@@ -43,6 +43,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector, CosineDiffThresholdDetector
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
+    from conformer_rnnt.compression.coverage_gate import CoverageGate
 
     def conformer_hook(weight_entries):
         def count(module, inputs):
@@ -64,6 +65,13 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         return count
 
     def compression_hook(module, inputs, output):
+        if isinstance(module, CoverageGate):
+            n = int(inputs[1].item())
+            if n > 1:
+                d = inputs[0].shape[-1]
+                counts["detector_dots"] += (n - 1) * d
+                counts["fusion_weighted_sum"] += int(output[1].item()) * 7 * d
+            return
         if module.passthrough:
             return
         if not isinstance(module.detector, (CosineDiffPeaksDetector, CosineDiffThresholdDetector)):
@@ -107,7 +115,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             # convolutions. Each matrix/kernel is applied once per time step.
             weights = sum(p.numel() for p in layer.parameters() if p.ndim >= 2)
             layer.register_forward_pre_hook(conformer_hook(weights))
-        elif isinstance(layer, NaturalPeakCompression):
+        elif isinstance(layer, (NaturalPeakCompression, CoverageGate)):
             layer.register_forward_hook(compression_hook)
     for module in (encoder.input_linear, encoder.output_linear):
         module.register_forward_hook(linear_hook("projections"))

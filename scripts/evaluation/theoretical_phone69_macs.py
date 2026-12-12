@@ -62,8 +62,11 @@ def stages(model):
             raise ValueError('Preprocessing requires its own MAC formula')
         mixer = item['mixer']
         kind = mixer['type']
-        if kind not in ('learned', 'hard'):
+        if kind not in ('learned', 'hard', 'coverage_gate'):
             raise ValueError('Unsupported mixer')
+        if kind == 'coverage_gate' and (item.get('window_size') != 7
+                                        or item.get('weight_predictor_mode') != 'frames_and_distances'):
+            raise ValueError('Unexpected coverage gate layout')
         if kind == 'learned' and (item.get('window_size', 5) != 5
                                  or item.get('weight_predictor_mode') != 'five_frames'):
             raise ValueError('Only five_frames fusion is counted')
@@ -114,6 +117,14 @@ def observed_trace(model, raw, row):
             raise ValueError('Mel-stage output cannot be recovered after stride > 1')
         return row['layer_frames'][site] if site < layers(model) else row['output_steps']
     trace = frame_trace(model, raw, retain)
+    if 'candidate_counts' in row:
+        for stage in trace['stages']:
+            key = str(stage['after_layer'])
+            if key in row['candidate_counts']:
+                count = row['candidate_counts'][key]
+                if type(count) is not int or not stage['output_frames'] <= count <= stage['input_frames']:
+                    raise ValueError('Invalid candidate count')
+                stage['candidates'] = count
     if trace['layer_frames'] != row['layer_frames'] or trace['output_frames'] != row['output_steps']:
         raise ValueError('Frame trace does not match the architecture')
     return trace
@@ -122,21 +133,28 @@ def observed_trace(model, raw, row):
 def calibrate(model, raw_lengths, rows):
     if not rows or len(rows) != len(raw_lengths):
         raise ValueError('Incomplete calibration corpus')
-    inputs, outputs, ratios = Counter(), Counter(), {site: [] for site in stages(model)}
+    schedule = stages(model)
+    candidates = Counter()
+    inputs, outputs, ratios = Counter(), Counter(), {site: [] for site in schedule}
     for raw, row in zip(raw_lengths, rows):
         for stage in observed_trace(model, raw, row)['stages']:
             site, n, k = stage['after_layer'], stage['input_frames'], stage['output_frames']
             inputs[site] += n
             outputs[site] += k
+            if schedule[site]['mixer']['type'] == 'coverage_gate':
+                candidates[site] += stage['candidates']
             ratios[site].append(k / n)
     return [dict(after_layer=site, input_frames=inputs[site], output_frames=outputs[site],
                  retention=outputs[site] / inputs[site], reduction=1 - outputs[site] / inputs[site],
                  utterance_ratio_mean=statistics.mean(ratios[site]),
                  utterance_ratio_std=statistics.pstdev(ratios[site]),
+                 **({'candidates': candidates[site]} if site in candidates else {}),
                  utterances=len(rows)) for site in sorted(ratios)]
 
 
 def projected_trace(model, raw, rates):
+    candidate_rates = {r['after_layer']: Fraction(r['candidates'], r['input_frames'])
+                       for r in rates if 'candidates' in r}
     rates = {r['after_layer']: Fraction(r['output_frames'], r['input_frames']) for r in rates}
     if set(rates) != set(stages(model)) or any(not 0 < r <= 1 for r in rates.values()):
         raise ValueError('Missing or invalid stage retention')
@@ -146,7 +164,12 @@ def projected_trace(model, raw, rates):
         # Nearest integer, ties up. Use integer arithmetic for reproducibility.
         rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
         return min(current, max(1, rounded))
-    return frame_trace(model, raw, retain)
+    trace = frame_trace(model, raw, retain)
+    for stage in trace['stages']:
+        if stage['after_layer'] in candidate_rates:
+            value = candidate_rates[stage['after_layer']] * stage['input_frames']
+            stage['candidates'] = max(stage['output_frames'], int(value + Fraction(1, 2)))
+    return trace
 
 
 def encoder_macs(model, trace):
@@ -166,6 +189,10 @@ def encoder_macs(model, trace):
         width = model['input_dim'] if site == 0 else d
         # Context means are pointwise; there is still one cosine dot per frame edge.
         out['detector_dots'] += (n - 1) * width
+        if schedule[site]['mixer']['type'] == 'coverage_gate':
+            # Both heads are evaluated for every candidate before packing.
+            out['fusion_mlp'] += stage['candidates'] * ((7 * width + 6) * 32 + 32 * 8)
+            out['fusion_weighted_sum'] += k * 7 * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)
             # Each center evaluates the shared hidden layer and one output
