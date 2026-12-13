@@ -1,0 +1,13 @@
+{
+  "status": "complete",
+  "completed_models": [
+    "layer1_gate7_coverage75"
+  ],
+  "controller_pid": 27520,
+  "updated_at_utc": "2026-12-13T05:44:51.729772+00:00",
+  "active_model": null,
+  "checkpoint_bytes": 51398912,
+  "evaluation_pid": null,
+  "progress": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/artifacts/evaluations/phone69_l1_gate7_coverage75_local_cpu_20261213/layer1_gate7_coverage75/attempt_01/progress.json",
+  "log": "/Users/wuhandong/Desktop/Projects/conformer-rnnt-asr/artifacts/evaluations/phone69_l1_gate7_coverage75_local_cpu_20261213/layer1_gate7_coverage75/attempt_01/run.log"
+}
