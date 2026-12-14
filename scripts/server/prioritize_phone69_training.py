@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 from conformer_rnnt.checkpoint_utils import phone69_resume_metadata, select_phone69_resume_checkpoint
 
 RUNNER = Path("scripts/server/train_phone69_460h_one.py")
+PROC = Path("/proc")
 
 
 def read(path):
@@ -46,19 +47,30 @@ def trainer_is_alive(pid, job):
     """Match program, working directory and exact config before attaching or signalling."""
     if not isinstance(pid, int) or pid <= 1:
         return False
-    proc = Path("/proc") / str(pid)
+    proc = PROC / str(pid)
     repo = Path(job["repo"])
     try:
         args = (proc / "cmdline").read_bytes().decode().rstrip("\0").split("\0")
-        return (
-            proc.joinpath("cwd").resolve(strict=True) == repo
-            and len(args) >= 3
-            and (repo / args[-2]).resolve() == repo / RUNNER
-            and (repo / args[-1]).resolve() == repo / job["config"]
-            and (proc / "comm").read_text().strip() != "pt_data_worker"
-        )
+        # A zombie loses its cmdline and cwd at different instants. Containers
+        # can keep that PID visible even after the CUDA context is gone.
+        if len(args) < 3 or (repo / args[-2]).resolve() != repo / RUNNER:
+            return False
+        if (repo / args[-1]).resolve() != repo / job["config"]:
+            return False
+        return (proc / "comm").read_text().strip() != "pt_data_worker" and (proc / "cwd").resolve(
+            strict=True
+        ) == repo
     except (FileNotFoundError, ProcessLookupError):
         return False
+    except PermissionError:
+        # Recheck the kernel state: only a confirmed terminal state is safe to treat as exited.
+        try:
+            proc_state = (proc / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        if proc_state in {"Z", "X", "x"}:
+            return False
+        raise
 
 
 def old_boundary(job, checkpoint, expected):
@@ -182,7 +194,13 @@ def handoff(priority, deferred):
                 ):
                     raise RuntimeError("Deferred run does not match the selected checkout")
                 pid = old["pid"]
-                target = state.get("target_epoch", old["epoch"])
+                target = state.get("target_epoch")
+                if target is None:
+                    target = (
+                        old["epoch"]
+                        if trainer_is_alive(pid, deferred)
+                        else old["epoch_boundary_metadata"]["resume_completed_epochs"]
+                    )
                 save("waiting_for_epoch_boundary", target_epoch=target, deferred_pid=pid)
                 while trainer_is_alive(pid, deferred):
                     old = read(old_path)

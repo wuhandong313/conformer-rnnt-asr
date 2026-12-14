@@ -11,6 +11,33 @@ from scripts.server import prioritize_phone69_training as queue
 
 
 class PriorityTrainingTests(unittest.TestCase):
+    def test_exited_linux_trainer_with_unreadable_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            proc = repo / "903"
+            proc.mkdir()
+            (proc / "comm").write_text("python")
+            (proc / "stat").write_text("903 (python) Z 1")
+            job = dict(repo=str(repo), config="train.yaml")
+            with patch.object(queue, "PROC", repo):
+                (proc / "cmdline").write_bytes(b"")
+                self.assertFalse(queue.trainer_is_alive(903, job))
+                (proc / "cmdline").write_bytes(
+                    b"python\0scripts/server/train_phone69_460h_one.py\0train.yaml\0"
+                )
+                orig = Path.resolve
+
+                def resolve(path, *args, **kwargs):
+                    if path == proc / "cwd":
+                        raise PermissionError("exiting task")
+                    return orig(path, *args, **kwargs)
+
+                with patch.object(Path, "resolve", resolve):
+                    self.assertFalse(queue.trainer_is_alive(903, job))
+                    (proc / "stat").write_text("903 (python) R 1")
+                    with self.assertRaises(PermissionError):
+                        queue.trainer_is_alive(903, job)
+
     def test_preflight_checks_source_before_handoff(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
