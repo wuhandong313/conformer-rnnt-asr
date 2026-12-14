@@ -1,4 +1,4 @@
-"""Local checks for the gated L1 recipe and the two different MAC lengths."""
+"""Check single and cascaded gates, including candidate and output MAC counts."""
 
 from collections import Counter
 from itertools import combinations
@@ -30,6 +30,7 @@ def union(centers, radius, length):
 
 
 RECIPE = ROOT / "configs/server_phone69_460h_placement_layer1_gate7_coverage75_stride1_s42_e50.yaml"
+MEL_L5 = ROOT / "configs/server_phone69_460h_placement_mel_layer5_gate7_coverage75_stride1_s42_e50.yaml"
 
 
 class CoverageGateTests(unittest.TestCase):
@@ -139,6 +140,47 @@ class CoverageGateTests(unittest.TestCase):
             self.assertEqual(value, counts[key], key)
         self.assertEqual(counts['fusion_mlp'], c * (902 * 32 + 32 * 8))
         self.assertEqual(counts['fusion_weighted_sum'], k.item() * 7 * 128)
+
+    def test_mel_layer5_both_gates_learn_and_chain_lengths(self):
+        torch.manual_seed(42)
+        cfg = yaml.safe_load(MEL_L5.read_text())
+        original = yaml.safe_load(RECIPE.read_text())['model']['compression']['stages'][0]
+        self.assertEqual(cfg['model']['compression']['stages'],
+                         [dict(original, after_layer=i) for i in (0, 5)])
+        self.assertIsNone(cfg['paths']['from_checkpoint'])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'stats.json'
+            p.write_text(json.dumps(dict(mean=[0.] * 80, invstddev=[1.] * 80)))
+            cfg['paths'].update(global_stats_path=str(p), dataset_path=tmp, exp_dir=tmp)
+            module = LibriSpeechRNNTModule.from_config(cfg)
+        encoder = module.model.transcriber
+        self.assertEqual(encoder.block_sizes, [5, 5])
+        self.assertEqual(sum(p.numel() for p in module.parameters()), 4263190)
+        batch = Batch(torch.randn(2, 240, 80), torch.tensor([240, 165], dtype=torch.int32),
+                      torch.tensor([[3, 2, 1], [2, 1, 69]], dtype=torch.int32),
+                      torch.tensor([3, 2], dtype=torch.int32))
+        with patch.object(module, 'log'):
+            module._step(batch, 0, 'train').backward()
+        for gate in encoder.compression.stages:
+            grad = gate.mixer[-1].weight.grad
+            self.assertTrue(torch.isfinite(grad).all())
+            self.assertGreater(grad[-1].norm().item(), 0)
+            self.assertGreater(grad[:-1].norm().item(), 0)
+        counts, lengths = Counter(), []
+        module.eval()
+        observe(module, counts, lengths)
+        with torch.no_grad():
+            _, k = encoder(batch.features[:1], batch.feature_lengths[:1])
+        mel, layer5 = encoder.compression.last_lengths['stages']
+        self.assertEqual(mel['output'], layer5['input'])
+        self.assertEqual(lengths, mel['output'] * 5 + layer5['output'] * 5)
+        self.assertEqual(layer5['output'], k.tolist())
+        row = dict(layer_frames=lengths, output_steps=k.item(),
+                   candidate_counts={'0': mel['candidates'][0], '5': layer5['candidates'][0]})
+        trace = observed_trace(cfg['model'], 240, row)
+        self.assertEqual(trace, projected_trace(cfg['model'], 240, calibrate(cfg['model'], [240], [row])))
+        for key, value in encoder_macs(cfg['model'], trace).items():
+            self.assertEqual(counts[key], value, key)
 
     def test_invalid_options(self):
         stage = yaml.safe_load(RECIPE.read_text())['model']['compression']['stages'][0]
