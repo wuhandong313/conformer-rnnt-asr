@@ -108,6 +108,8 @@ def placement_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any
     if "stages" not in compression:
         if "num_layers" in model_config:
             raise ValueError("model.num_layers is only used with explicit compression.stages")
+        if "segment_attention" in model_config:
+            raise ValueError("segment_attention requires an offline staged encoder")
         return {}
     if model_config.get("sequence_mode") != "offline":
         raise ValueError("compression.stages requires sequence_mode: offline")
@@ -120,7 +122,10 @@ def placement_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any
     )):
         raise ValueError("Staged recipes use model.num_layers and global positions, without context/block splits")
     num_layers = model_config.get("num_layers")
+    if "segment_attention" in model_config and not isinstance(model_config["segment_attention"], dict):
+        raise ValueError("segment_attention must be a mapping")
     return {
+        **({"segment_attention": model_config["segment_attention"]} if "segment_attention" in model_config else {}),
         "encoder_num_layers": num_layers,
         "compression_stages": normalize_compression_stages(compression["stages"], num_layers),
     }

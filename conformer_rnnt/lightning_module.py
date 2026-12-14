@@ -434,6 +434,7 @@ class LibriSpeechRNNTModule(LightningModule):
         sequence_mode: str = "legacy",
         encoder_num_layers: Optional[int] = None,
         compression_stages: Optional[List[dict]] = None,
+        segment_attention: Optional[dict] = None,
         compression_execution_backend: str = "reference",
         # Model — predictor
         symbol_embedding_dim: int = 128,
@@ -532,6 +533,7 @@ class LibriSpeechRNNTModule(LightningModule):
             sequence_mode=sequence_mode,
             encoder_num_layers=encoder_num_layers,
             compression_stages=compression_stages,
+            segment_attention=segment_attention,
             compression_execution_backend=compression_execution_backend,
             symbol_embedding_dim=symbol_embedding_dim,
             num_lstm_layers=num_lstm_layers,

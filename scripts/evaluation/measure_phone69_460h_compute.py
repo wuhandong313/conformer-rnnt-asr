@@ -56,6 +56,16 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             counts["attention_products"] += 2 * steps * steps * width
         return count
 
+    def segment_hook(module, inputs, output):
+        # The surrounding Conformer hook initially charges dense Q/K/V and T² pairs.
+        t, _, d = output[0].shape
+        m = int(module.last_segment_counts.item())
+        counts["encoder_weights"] -= 2 * (t - m) * d * d
+        counts["attention_products"] -= 2 * (t - m) * t * d
+        counts["fusion_weighted_sum"] += t * d
+        if module.reference is None:
+            counts["detector_dots"] += (t - 1) * d
+
     def linear_hook(category):
         def count(module, inputs, output):
             counts[category] += output.numel() * module.in_features
@@ -115,6 +125,8 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             # convolutions. Each matrix/kernel is applied once per time step.
             weights = sum(p.numel() for p in layer.parameters() if p.ndim >= 2)
             layer.register_forward_pre_hook(conformer_hook(weights))
+        elif hasattr(layer, "last_segment_counts"):
+            layer.register_forward_hook(segment_hook)
         elif isinstance(layer, (NaturalPeakCompression, CoverageGate)):
             layer.register_forward_hook(compression_hook)
     for module in (encoder.input_linear, encoder.output_linear):

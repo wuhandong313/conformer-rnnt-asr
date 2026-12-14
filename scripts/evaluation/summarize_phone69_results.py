@@ -55,7 +55,7 @@ def record(identity, model, result_path, csv_path, theory, sources, inclusion, n
     duration = result['audio_seconds']
     if not math.isclose(duration, 19452.480625, abs_tol=1e-8):
         raise ValueError('Different test corpus duration')
-    trace = projected_trace(model, mel_frames(30), theory['stage_rates'])
+    trace = projected_trace(model, mel_frames(30), theory['stage_rates'], theory.get('layer_query_segment_totals'))
     parts = encoder_macs(model, trace)
     if theory['trace'] != trace or theory['components_macs'] != parts:
         raise ValueError('Archived 30-second count does not match the common formula')

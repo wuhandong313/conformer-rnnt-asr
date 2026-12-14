@@ -74,11 +74,11 @@ def evaluation_layout(entry, model):
     return {'position': sites[0]} if len(sites) == 1 else {'positions': sites}
 
 
-def placement_encoder_macs(model, frames, lengths, output_frames, candidate_counts=None):
+def placement_encoder_macs(model, frames, lengths, output_frames, candidate_counts=None, attention_segments=None):
     """Independent structural count using the observed per-layer lengths."""
     from theoretical_phone69_macs import encoder_macs, observed_trace
     trace = observed_trace(model, frames, dict(layer_frames=lengths, output_steps=output_frames,
-                                              candidate_counts=candidate_counts or {}))
+                                              candidate_counts=candidate_counts or {}, attention_segments=attention_segments))
     return encoder_macs(model, trace)
 
 
@@ -214,6 +214,9 @@ def run(manifest_path, out):
     schedule = model.model.transcriber.compression
     if getattr(schedule, 'has_gate', False):
         fields.append('candidate_counts')
+    segment_layers = [layer for layer in model.model.transcriber.modules() if hasattr(layer, 'last_segment_counts')]
+    if segment_layers:
+        fields.append('attention_segments')
     with torch.no_grad():
         for batch, _ in islice(loader, 10):
             model(batch)
@@ -236,8 +239,9 @@ def run(manifest_path, out):
                 if 'candidate_counts' in fields:
                     candidates = {str(s['after_layer']): s['candidates'][0]
                                   for s in schedule.last_lengths['stages'] if 'protected' in s}
+                memory = [int(layer.last_segment_counts.item()) for layer in segment_layers]
                 independent = placement_encoder_macs(cfg['model'], int(batch.feature_lengths[0]),
-                                                      list(lengths), counts['output_steps'], candidates)
+                                                      list(lengths), counts['output_steps'], candidates, memory)
                 if any(counts[key] != independent[key] for key in independent):
                     raise ValueError('Encoder/compression components differ from the independent formula')
                 if min(counts[k] for k in ('predictor', 'joiner', 'predictor_tokens', 'joiner_rows')) <= 0:
@@ -247,6 +251,8 @@ def run(manifest_path, out):
                            ref=reference, hyp=hypothesis, input_mel_frames=int(batch.feature_lengths[0]),
                            output_steps=counts['output_steps'], layer_frames=json.dumps(lengths),
                            **{key: counts[key] for key in fields if key in (*COMPONENTS, 'predictor_tokens', 'joiner_rows', 'joiner_calls')})
+                if segment_layers:
+                    row['attention_segments'] = json.dumps(memory)
                 if candidates:
                     row['candidate_counts'] = json.dumps(candidates)
                 writer.writerow(row)

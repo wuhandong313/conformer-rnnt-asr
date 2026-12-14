@@ -115,6 +115,7 @@ def conformer_rnnt_model(
     sequence_mode: str = "legacy",
     encoder_num_layers: Optional[int] = None,
     compression_stages: Optional[List[dict]] = None,
+    segment_attention: Optional[dict] = None,
     compression_execution_backend: str = "reference",
     # Predictor
     num_symbols: int,
@@ -142,11 +143,13 @@ def conformer_rnnt_model(
             time_reduction_input_dim=time_reduction_input_dim,
             time_reduction_stride=time_reduction_stride,
             num_heads=num_heads, ffn_dim=ffn_dim, num_layers=encoder_num_layers,
-            compression_stages=compression_stages, dropout=dropout,
+            compression_stages=compression_stages, segment_attention=segment_attention, dropout=dropout,
             depthwise_conv_kernel_size=depthwise_conv_kernel_size,
             compression_execution_backend=compression_execution_backend,
         )
     else:
+        if segment_attention is not None:
+            raise ValueError("segment_attention requires explicit compression_stages")
         if encoder_num_layers is not None:
             raise ValueError("encoder_num_layers requires explicit compression_stages")
         transcriber = ConformerEncoder(

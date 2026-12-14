@@ -20,7 +20,7 @@ from pytorch_lightning.callbacks import Callback, ModelCheckpoint
 
 import train as train_entry
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
-from conformer_rnnt.checkpoint_utils import select_phone69_resume_checkpoint
+from conformer_rnnt.checkpoint_utils import initialize_phone69_weights, select_phone69_resume_checkpoint
 from scripts.server.phone69_epoch_checkpoint import Phone69EpochCheckpoint
 
 
@@ -53,9 +53,13 @@ def main(config_path):
         candidates, config['data']['max_token_limit'],
         expected_definition=(model.offline_native_definition
                              if config['model'].get('compression', {}).get('stages') is not None else None))
+    initial = None
     if checkpoint_path:
         print("Resuming from {}".format(checkpoint_path), flush=True)
-    if checkpoint_path is None:
+    elif paths.get("initial_weights"):
+        initial = initialize_phone69_weights(model, paths["initial_weights"])
+        print(f"Initialized from {initial}", flush=True)
+    else:
         print("Starting from scratch", flush=True)
 
     state_path = Path(exp_dir) / 'run.json'
@@ -76,6 +80,7 @@ def main(config_path):
         'output_dim': config['model']['encoding_dim'],
         'ffn_dim': config['model']['ffn_dim'],
         'time_reduction_stride': config['model']['time_reduction_stride'],
+        **({"initial_weights": initial} if initial else {}),
         **resume_info,
     }
     if config['model'].get('compression', {}).get('stages') is not None:
@@ -94,8 +99,15 @@ def main(config_path):
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if trainer.global_step % 100 == 0:
                 observed = getattr(pl_module.model.transcriber.compression, 'last_lengths', None)
+                updates = {}
+                if config['model'].get('segment_attention'):
+                    layers = [layer.self_attn for block in pl_module.model.transcriber.conformer_blocks
+                              for layer in block.conformer_layers]
+                    updates['attention_segments_batch_totals'] = [
+                        int(attn.last_segment_counts.sum()) for attn in layers
+                    ]
                 save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step,
-                            observed_compression_lengths=observed)
+                            observed_compression_lengths=observed, **updates)
 
     trainer.callbacks.append(ProgressState())
     if config['model'].get('sequence_mode') == 'offline':

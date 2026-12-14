@@ -111,6 +111,28 @@ def frame_trace(model, raw, retained):
                 output_frames=current, stages=trace)
 
 
+def pooled_attention_totals(model, rows):
+    if 'segment_attention' not in model:
+        return None
+    depth = model['num_layers']
+    if not rows or any(len(r['layer_frames']) != depth or len(r.get('attention_segments', [])) != depth
+                       for r in rows):
+        raise ValueError('Complete frame and segment counts are required for every layer')
+    return [[sum(r['layer_frames'][i] for r in rows), sum(r['attention_segments'][i] for r in rows)]
+            for i in range(depth)]
+
+
+def segment_counts(lengths, pairs):
+    if not pairs or len(lengths) != len(pairs):
+        raise ValueError('Missing per-layer segment calibration')
+    counts = []
+    for n, (total, kept) in zip(lengths, pairs):
+        if type(total) is not int or type(kept) is not int or not 0 < kept <= total:
+            raise ValueError('Invalid per-layer segment calibration')
+        counts.append(max(1, min(n, (2 * n * kept + total) // (2 * total))))
+    return counts
+
+
 def observed_trace(model, raw, row):
     def retain(site, current):
         if site == 0 and model['time_reduction_stride'] != 1:
@@ -127,6 +149,15 @@ def observed_trace(model, raw, row):
                 stage['candidates'] = count
     if trace['layer_frames'] != row['layer_frames'] or trace['output_frames'] != row['output_steps']:
         raise ValueError('Frame trace does not match the architecture')
+    if 'segment_attention' in model:
+        n = row.get('attention_segments')
+        lengths = trace['layer_frames']
+        if n is None or len(n) != len(lengths) or any(type(k) is not int or not 1 <= k <= t for k, t in zip(n, lengths)):
+            raise ValueError('Missing or invalid observed attention segment counts')
+        opts = model['segment_attention']
+        if opts['method'] == 'fixed' and n != segment_counts(lengths, opts['reference_counts']):
+            raise ValueError('Observed fixed segmentation does not match its timing grid')
+        trace['attention_segments'] = n
     return trace
 
 
@@ -152,7 +183,7 @@ def calibrate(model, raw_lengths, rows):
                  utterances=len(rows)) for site in sorted(ratios)]
 
 
-def projected_trace(model, raw, rates):
+def projected_trace(model, raw, rates, attention_rates=None):
     candidate_rates = {r['after_layer']: Fraction(r['candidates'], r['input_frames'])
                        for r in rates if 'candidates' in r}
     rates = {r['after_layer']: Fraction(r['output_frames'], r['input_frames']) for r in rates}
@@ -169,6 +200,10 @@ def projected_trace(model, raw, rates):
         if stage['after_layer'] in candidate_rates:
             value = candidate_rates[stage['after_layer']] * stage['input_frames']
             stage['candidates'] = max(stage['output_frames'], int(value + Fraction(1, 2)))
+    if 'segment_attention' in model:
+        opts = model['segment_attention']
+        pairs = opts['reference_counts'] if opts['method'] == 'fixed' else attention_rates
+        trace['attention_segments'] = segment_counts(trace['layer_frames'], pairs)
     return trace
 
 
@@ -181,6 +216,18 @@ def encoder_macs(model, trace):
                projections=model['input_dim'] * model['time_reduction_input_dim'] * trace['projected_frames']
                + d * model['encoding_dim'] * trace['output_frames'],
                fusion_mlp=0, detector_dots=0, fusion_weighted_sum=0)
+    if 'segment_attention' in model:
+        segments = trace.get('attention_segments', [])
+        if len(segments) != len(lengths):
+            raise ValueError('Segment attention MACs need all measured or projected memory lengths')
+        for t, m in zip(lengths, segments):
+            if type(m) is not int or not 1 <= m <= t:
+                raise ValueError('Invalid memory length')
+            out['encoder_weights'] -= 2 * (t - m) * d * d
+            out['attention_products'] -= 2 * d * t * (t - m)
+            out['fusion_weighted_sum'] += t * d
+            if model['segment_attention']['method'] == 'extrema':
+                out['detector_dots'] += (t - 1) * d
     schedule = stages(model)
     for stage in trace['stages']:
         site, n, k = stage['after_layer'], stage['input_frames'], stage['output_frames']
@@ -281,6 +328,7 @@ def inventory(extra_calibration=None):
             if any(r.get('input_mel_frames', n) != n for r, n in zip(entry['rows'], raw)):
                 raise ValueError('Calibration input lengths differ from the frozen corpus')
             entry['rates'] = calibrate(entry['model'], raw, entry['rows'])
+            entry['attention_rates'] = pooled_attention_totals(entry['model'], entry['rows'])
     return entries, manifest, raw
 
 
@@ -300,9 +348,11 @@ def generate(durations, extra_calibration=None, target_phones=None):
             record.update(status='calibrated_theory', calibration_source=str(source_name),
                           calibration_sha256=sha(source), calibration_utterances=2620,
                           stage_rates=entry['rates'], results=[])
+            if entry['attention_rates'] is not None:
+                record['layer_query_segment_totals'] = entry['attention_rates']
             for duration in durations:
                 n = mel_frames(duration)
-                trace = projected_trace(entry['model'], n, entry['rates'])
+                trace = projected_trace(entry['model'], n, entry['rates'], entry['attention_rates'])
                 parts = encoder_macs(entry['model'], trace)
                 u = target_phones if target_phones is not None else math.ceil(189023 * duration / seconds)
                 decoder = reference_decoder_macs(entry['model'], trace['output_frames'], u)

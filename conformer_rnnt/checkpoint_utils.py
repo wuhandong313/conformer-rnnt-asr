@@ -40,3 +40,28 @@ def select_phone69_resume_checkpoint(paths, batch_budget, expected_definition=No
     if candidates:
         raise ValueError('No safe resume checkpoint: ' + '; '.join(errors))
     return None, {}
+
+
+def initialize_phone69_weights(model, initial):
+    """Initialize an offline experiment from verified weights, with a fresh optimizer."""
+    from hashlib import sha256
+    import torch
+
+    if set(initial) != {"path", "sha256"} or not initial["sha256"]:
+        raise ValueError("initial_weights requires a checkpoint path and SHA-256")
+    path = Path(initial["path"])
+    with path.open("rb") as stream:
+        digest = sha256()
+        for block in iter(lambda: stream.read(1048576), b""):
+            digest.update(block)
+        if digest.hexdigest() != initial["sha256"]:
+            raise ValueError("Initial checkpoint SHA-256 mismatch")
+        stream.seek(0)
+        checkpoint = torch.load(stream, map_location="cpu", weights_only=False)
+    model.validate_tokenizer_checkpoint(checkpoint)
+    expected = dict(model.offline_native_definition or {})
+    expected.pop("segment_attention", None)
+    if not expected or expected != checkpoint.get("offline_native_definition"):
+        raise ValueError("Initial weights must match the dense offline encoder and Gate configuration")
+    model.load_state_dict(checkpoint["state_dict"], strict=True)
+    return {"path": str(path), "sha256": digest.hexdigest(), "source_step": checkpoint["global_step"]}
