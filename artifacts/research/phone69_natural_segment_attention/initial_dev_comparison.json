@@ -1,0 +1,39 @@
+{
+  "split": "dev-clean",
+  "stage": "same dense checkpoint before fine-tuning",
+  "beam": 20,
+  "device": "local CPU / FP32",
+  "checkpoint_sha256": "a2a8c40e026141901ee7e6ffc105664d12a53fbb0e11fe93e3b9fa2fce53fd3f",
+  "utterances": 2703,
+  "speakers": 40,
+  "bootstrap": {
+    "repetitions": 20000,
+    "cluster": "speaker",
+    "seed": 42,
+    "percentile_95_pp": [
+      -0.08119329197621653,
+      0.02199071590717505
+    ]
+  },
+  "delta_extrema_minus_fixed_per_pp": -0.027970289337104326,
+  "delta_extrema_minus_fixed_errors": -54,
+  "relative_mac_difference_percent": 0.024197667576930648,
+  "models": [
+    {
+      "mode": "extrema",
+      "errors": 10320,
+      "phones": 193062,
+      "per_percent": 5.345433073313236,
+      "gmac_30s": 6.034967104
+    },
+    {
+      "mode": "fixed",
+      "errors": 10374,
+      "phones": 193062,
+      "per_percent": 5.373403362650341,
+      "gmac_30s": 6.033507136
+    }
+  ],
+  "paired_csv": "initial_dev_pairs.csv.gz",
+  "paired_csv_sha256": "7f902c5fcc18ece53512983dfd5da75824d6123af2de4b9ba0ca4e080a1eb5aa"
+}

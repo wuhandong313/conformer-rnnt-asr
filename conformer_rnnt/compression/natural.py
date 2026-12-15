@@ -10,7 +10,9 @@ import torch
 from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
 
-from conformer_rnnt.compression.detectors import build_detector, CosineDiffPeaksDetector
+from conformer_rnnt.compression.detectors import (
+    build_detector, CosineDiffPeaksDetector, CosineDiffThresholdDetector,
+)
 from conformer_rnnt.compression.mixers import build_mixer, LearnedWeightMixer
 from conformer_rnnt.compression.batched_cosine import batched_natural_cosine_fusion
 
@@ -48,8 +50,9 @@ class NaturalPeakCompression(torch.nn.Module):
         detector = detector or {"type": "cosine_diff"}
         if detector["type"] not in {
             "raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
+            "cosine_diff_threshold",
         }:
-            raise ValueError("Offline natural compression requires a peak/valley detector")
+            raise ValueError("Unknown offline natural compression detector")
         self.detector = build_detector(detector)
         self.mixer = build_mixer(
             mixer or {"type": "learned"}, feature_dim, window_size, weight_predictor_mode
@@ -60,7 +63,8 @@ class NaturalPeakCompression(torch.nn.Module):
         if self._route_extrema and detector["type"] not in {"cosine_diff", "cosine_context3_extrema"}:
             raise ValueError("Extrema-type routing requires a cosine peak/valley detector")
         if execution_backend == "batched":
-            if not isinstance(self.detector, CosineDiffPeaksDetector) or self.detector.preprocess != "none":
+            if not (isinstance(self.detector, CosineDiffThresholdDetector)
+                    or isinstance(self.detector, CosineDiffPeaksDetector) and self.detector.preprocess == "none"):
                 raise ValueError("Batched backend requires a cosine detector without distance-curve smoothing")
             if not isinstance(self.mixer, LearnedWeightMixer) or self.mixer.weight_predictor_mode != "five_frames":
                 raise ValueError("Batched backend requires a five_frames learned mixer")
@@ -72,11 +76,13 @@ class NaturalPeakCompression(torch.nn.Module):
         if input.dim() != 3 or lengths.dim() != 1 or input.size(0) != lengths.size(0):
             raise ValueError("Expected (B,T,F) features and (B,) lengths")
         if self.execution_backend == "batched":
+            if isinstance(self.detector, CosineDiffThresholdDetector):
+                options = {"threshold_mask": self.detector.frame_mask}
+            else:
+                options = dict(feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
+                               peaks_only=self.detector.peaks_only, distance_curve=self.detector.distance_curve)
             output, result_lengths, selected = batched_natural_cosine_fusion(
-                input, lengths, self.mixer,
-                feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
-                peaks_only=self.detector.peaks_only,
-                distance_curve=self.detector.distance_curve,
+                input, lengths, self.mixer, **options,
             )
             stats = torch.stack((lengths.to(result_lengths.device), result_lengths)).detach().cpu().tolist()
             self.last_lengths = dict(input=stats[0], output=stats[1])

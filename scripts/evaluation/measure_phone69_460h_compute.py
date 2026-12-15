@@ -40,9 +40,10 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     import torch
     from torch.nn import Linear
     from torchaudio.models.conformer import ConformerLayer
-    from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector
+    from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector, CosineDiffThresholdDetector
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
+    from conformer_rnnt.compression.coverage_gate import CoverageGate
 
     def conformer_hook(weight_entries):
         def count(module, inputs):
@@ -55,6 +56,16 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             counts["attention_products"] += 2 * steps * steps * width
         return count
 
+    def segment_hook(module, inputs, output):
+        # The surrounding Conformer hook initially charges dense Q/K/V and T² pairs.
+        t, _, d = output[0].shape
+        m = int(module.last_segment_counts.item())
+        counts["encoder_weights"] -= 2 * (t - m) * d * d
+        counts["attention_products"] -= 2 * (t - m) * t * d
+        counts["fusion_weighted_sum"] += t * d
+        if module.reference is None:
+            counts["detector_dots"] += (t - 1) * d
+
     def linear_hook(category):
         def count(module, inputs, output):
             counts[category] += output.numel() * module.in_features
@@ -64,10 +75,17 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         return count
 
     def compression_hook(module, inputs, output):
+        if isinstance(module, CoverageGate):
+            n = int(inputs[1].item())
+            if n > 1:
+                d = inputs[0].shape[-1]
+                counts["detector_dots"] += (n - 1) * d
+                counts["fusion_weighted_sum"] += int(output[1].item()) * 7 * d
+            return
         if module.passthrough:
             return
-        if not isinstance(module.detector, CosineDiffPeaksDetector):
-            raise ValueError("The counter expects the archived cosine-extrema detector")
+        if not isinstance(module.detector, (CosineDiffPeaksDetector, CosineDiffThresholdDetector)):
+            raise ValueError("The counter expects a supported cosine detector")
         if module.execution_backend != "reference":
             raise ValueError("This counter covers the archived reference compression backend")
         n = int(inputs[1].item())
@@ -107,7 +125,9 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             # convolutions. Each matrix/kernel is applied once per time step.
             weights = sum(p.numel() for p in layer.parameters() if p.ndim >= 2)
             layer.register_forward_pre_hook(conformer_hook(weights))
-        elif isinstance(layer, NaturalPeakCompression):
+        elif hasattr(layer, "last_segment_counts"):
+            layer.register_forward_hook(segment_hook)
+        elif isinstance(layer, (NaturalPeakCompression, CoverageGate)):
             layer.register_forward_hook(compression_hook)
     for module in (encoder.input_linear, encoder.output_linear):
         module.register_forward_hook(linear_hook("projections"))

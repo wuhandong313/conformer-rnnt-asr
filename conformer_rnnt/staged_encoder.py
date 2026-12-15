@@ -7,6 +7,7 @@ import torch
 from torch import Tensor
 
 from conformer_rnnt.compression.stages import CompressionSchedule
+from conformer_rnnt.compression.segment_attention import SegmentAttention, segment_options
 from conformer_rnnt.encoder import TimeReduction, _make_conformer
 
 
@@ -23,6 +24,7 @@ class StagedConformerEncoder(torch.nn.Module):
         compression_stages: List[dict], dropout: float = 0.1,
         depthwise_conv_kernel_size: int = 31,
         compression_execution_backend: str = "reference",
+        segment_attention: Optional[dict] = None,
     ) -> None:
         super().__init__()
         self.sequence_mode = "offline"
@@ -50,6 +52,14 @@ class StagedConformerEncoder(torch.nn.Module):
             "compression_stages": deepcopy(self.compression.definitions),
             "mel_input": "after_existing_data_pipeline_before_projection_and_stacking",
         }
+
+        if segment_attention is not None:
+            options = segment_options(segment_attention, num_layers)
+            self.placement_definition["segment_attention"] = options
+            pairs = options.get("reference_counts", [None] * num_layers)
+            layers = [layer for block in self.conformer_blocks for layer in block.conformer_layers]
+            for layer, reference in zip(layers, pairs):
+                layer.self_attn = SegmentAttention(layer.self_attn, reference)
 
     def forward(self, input: Tensor, lengths: Tensor) -> Tuple[Tensor, Tensor]:
         self.compression.start_batch(lengths)

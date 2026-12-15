@@ -162,6 +162,9 @@ def main(config_path: str) -> None:
 
     # 7. Train
     ckpt_path = config.get("paths", {}).get("from_checkpoint", None)
+    if not ckpt_path and config["paths"].get("initial_weights"):
+        from conformer_rnnt.checkpoint_utils import initialize_phone69_weights
+        logging.info("Initialized from %s", initialize_phone69_weights(model, config["paths"]["initial_weights"]))
     logging.info("Starting training …")
     trainer.fit(model, ckpt_path=ckpt_path)
 

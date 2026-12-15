@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 from eval_phone69_placement_checkpoint import COMPONENTS, now, sha, verified
-from theoretical_phone69_macs import calibrate, encoder_macs, mel_frames, projected_trace
+from theoretical_phone69_macs import calibrate, encoder_macs, mel_frames, pooled_attention_totals, projected_trace
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT = ROOT / 'artifacts/evaluations/phone69_placement_l1_l3_l9_local_cpu_20261117'
@@ -77,7 +77,9 @@ def verify_model(root, name, attempt_name='attempt_01'):
                 raise ValueError('Negative major MAC count')
             components[key] += value
         traces.append(dict(uid=row['uid'], layer_frames=json.loads(row['layer_frames']),
-                           output_steps=int(row['output_steps'])))
+                           output_steps=int(row['output_steps']),
+                           candidate_counts=json.loads(row.get('candidate_counts', '{}')),
+                           attention_segments=json.loads(row.get('attention_segments', '[]'))))
     if phones != 189023 or errors != result['phone_errors'] or components != result['components_macs']:
         raise ValueError('Corpus totals disagree with the persisted result')
     if result['reference_phones'] != phones or not math.isclose(result['corpus_PER'], errors / phones, abs_tol=1e-15):
@@ -94,7 +96,8 @@ def verify_model(root, name, attempt_name='attempt_01'):
     model = yaml.safe_load((folder / 'config.yaml').read_text())['model']
     raw = [a['samples'] // 160 + 1 for a in manifest['audio']]
     rates = calibrate(model, raw, traces)
-    trace = projected_trace(model, mel_frames(30), rates)
+    attention_rates = pooled_attention_totals(model, traces)
+    trace = projected_trace(model, mel_frames(30), rates, attention_rates)
     counts = encoder_macs(model, trace)
     theory = dict(duration_seconds=30, method='pooled observed stage retention and fixed-length structure',
                   calibration_utterances=2620, stage_rates=rates, trace=trace,
@@ -103,6 +106,8 @@ def verify_model(root, name, attempt_name='attempt_01'):
                   actual_beam20_macs=None, checkpoint_sha256=manifest['model']['checkpoint_sha256'],
                   manifest_sha256=sha(folder / 'manifest.json'),
                   theoretical_counter_sha256=sha(ROOT / 'scripts/evaluation/theoretical_phone69_macs.py'))
+    if attention_rates is not None:
+        theory['layer_query_segment_totals'] = attention_rates
     (folder / 'fixed_duration_30s.json').write_text(json.dumps(theory, indent=2) + '\n')
     return dict(name=name, corpus_PER=errors / phones, per_percent=100 * errors / phones,
                 utterances=len(rows), reference_phones=phones, phone_errors=errors,

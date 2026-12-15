@@ -1,0 +1,106 @@
+{
+  "split": "dev-clean",
+  "utterances": 2703,
+  "checkpoint_sha256": "a2a8c40e026141901ee7e6ffc105664d12a53fbb0e11fe93e3b9fa2fce53fd3f",
+  "recipe_sha256": "8174db0b636af6d30977c0a8fde77976a91dab3d23450e86673a574680fa3a8a",
+  "stage_rates": [
+    {
+      "after_layer": 1,
+      "input_frames": 1941719,
+      "output_frames": 604655,
+      "retention": 0.31140190727906564,
+      "reduction": 0.6885980927209343,
+      "utterance_ratio_mean": 0.31157916784150436,
+      "utterance_ratio_std": 0.011000116381652783,
+      "candidates": 805744,
+      "utterances": 2703
+    }
+  ],
+  "layer_query_segment_totals": [
+    [
+      1941719,
+      793630
+    ],
+    [
+      604655,
+      272187
+    ],
+    [
+      604655,
+      268579
+    ],
+    [
+      604655,
+      263507
+    ],
+    [
+      604655,
+      257552
+    ],
+    [
+      604655,
+      255376
+    ],
+    [
+      604655,
+      255135
+    ],
+    [
+      604655,
+      251570
+    ],
+    [
+      604655,
+      248450
+    ],
+    [
+      604655,
+      250533
+    ]
+  ],
+  "trace_30s": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      935,
+      935,
+      935,
+      935,
+      935,
+      935,
+      935,
+      935,
+      935
+    ],
+    "output_frames": 935,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 935,
+        "candidates": 1245
+      }
+    ],
+    "attention_segments": [
+      1227,
+      421,
+      415,
+      407,
+      398,
+      395,
+      395,
+      389,
+      384,
+      387
+    ]
+  },
+  "components_macs_30s": {
+    "encoder_weights": 4131009536,
+    "attention_products": 1802191872,
+    "projections": 61368320,
+    "fusion_mlp": 36254400,
+    "detector_dots": 1843968,
+    "fusion_weighted_sum": 2299008
+  },
+  "encoder_compression_gmac_30s": 6.034967104
+}

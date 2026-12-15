@@ -434,6 +434,7 @@ class LibriSpeechRNNTModule(LightningModule):
         sequence_mode: str = "legacy",
         encoder_num_layers: Optional[int] = None,
         compression_stages: Optional[List[dict]] = None,
+        segment_attention: Optional[dict] = None,
         compression_execution_backend: str = "reference",
         # Model — predictor
         symbol_embedding_dim: int = 128,
@@ -532,6 +533,7 @@ class LibriSpeechRNNTModule(LightningModule):
             sequence_mode=sequence_mode,
             encoder_num_layers=encoder_num_layers,
             compression_stages=compression_stages,
+            segment_attention=segment_attention,
             compression_execution_backend=compression_execution_backend,
             symbol_embedding_dim=symbol_embedding_dim,
             num_lstm_layers=num_lstm_layers,
@@ -552,9 +554,12 @@ class LibriSpeechRNNTModule(LightningModule):
         # blank_idx (= tokenizer size) is the blank label appended past the
         # real symbol ids (0..blank_idx-1). torchaudio RNNTLoss defaults
         # blank=-1 which is wrong here — pass it explicitly.
+        self.has_gate = getattr(self.model.transcriber.compression, "has_gate", False)
+        if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk != "batch"):
+            raise ValueError("Coverage gating needs summed batched RNN-T loss")
         self.loss = torchaudio.transforms.RNNTLoss(
             blank=self.blank_idx,
-            reduction=rnnt_loss_reduction,
+            reduction="none" if self.has_gate else rnnt_loss_reduction,
             clamp=rnnt_loss_clamp,
         )
         self.rnnt_loss_chunk = rnnt_loss_chunk
@@ -884,7 +889,18 @@ class LibriSpeechRNNTModule(LightningModule):
         """
         mode = self.rnnt_loss_chunk
         if mode == "batch":
-            return self.loss(output, targets, src_lengths, target_lengths)
+            loss = self.loss(output, targets, src_lengths, target_lengths)
+            if not self.has_gate:
+                return loss
+            from conformer_rnnt.compression.coverage_gate import gate_objective
+            policies = []
+            for stage in self.model.transcriber.compression.stages:
+                if getattr(stage, "policy_log_prob", None) is not None:
+                    policies.append(stage.policy_log_prob)
+                    stage.policy_log_prob = None
+            if not policies:
+                return loss.sum()
+            return gate_objective(loss, target_lengths, torch.stack(policies).sum(0))
 
         t_list = src_lengths.tolist()
         u_list = target_lengths.tolist()
