@@ -435,6 +435,8 @@ class LibriSpeechRNNTModule(LightningModule):
         encoder_num_layers: Optional[int] = None,
         compression_stages: Optional[List[dict]] = None,
         segment_attention: Optional[dict] = None,
+        paper_control: Optional[dict] = None,
+        atome_auxiliary: Optional[dict] = None,
         compression_execution_backend: str = "reference",
         # Model — predictor
         symbol_embedding_dim: int = 128,
@@ -534,6 +536,7 @@ class LibriSpeechRNNTModule(LightningModule):
             encoder_num_layers=encoder_num_layers,
             compression_stages=compression_stages,
             segment_attention=segment_attention,
+            paper_control=paper_control,
             compression_execution_backend=compression_execution_backend,
             symbol_embedding_dim=symbol_embedding_dim,
             num_lstm_layers=num_lstm_layers,
@@ -554,7 +557,8 @@ class LibriSpeechRNNTModule(LightningModule):
         # blank_idx (= tokenizer size) is the blank label appended past the
         # real symbol ids (0..blank_idx-1). torchaudio RNNTLoss defaults
         # blank=-1 which is wrong here — pass it explicitly.
-        self.has_gate = getattr(self.model.transcriber.compression, "has_gate", False)
+        # Only staged encoders own a gate schedule. The VGG A-ToMe control has no compressor.
+        self.has_gate = compression_stages is not None and self.model.transcriber.compression.has_gate
         if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk != "batch"):
             raise ValueError("Coverage gating needs summed batched RNN-T loss")
         self.loss = torchaudio.transforms.RNNTLoss(
@@ -567,8 +571,20 @@ class LibriSpeechRNNTModule(LightningModule):
         self.rnnt_group_max_b = rnnt_group_max_b
 
         # ---- Optimizer & scheduler ----
-        self.optimizer = torch.optim.Adam(
-            self.model.parameters(),
+        self.control_kind = (paper_control or {}).get("method")
+        self.auxiliary = None
+        optimizer = torch.optim.Adam
+        if self.control_kind and rnnt_loss_reduction != "sum":
+            raise ValueError("Paper controls use summed RNN-T and per-utterance auxiliary losses")
+        if atome_auxiliary is not None:
+            if self.control_kind != "atome":
+                raise ValueError("The auxiliary attention/CTC objectives require an A-ToMe recipe")
+            from conformer_rnnt.atome_objectives import AuxiliaryPhoneDecoders
+            self.auxiliary = AuxiliaryPhoneDecoders(encoding_dim, num_heads, ffn_dim, dropout,
+                                                    atome_auxiliary["decoder_layers"], num_symbols + 1)
+            optimizer = torch.optim.AdamW
+        self.optimizer = optimizer(
+            self.model.parameters() if self.auxiliary is None else self.parameters(),
             lr=learning_rate,
             betas=adam_betas,
             eps=adam_eps,
@@ -598,6 +614,15 @@ class LibriSpeechRNNTModule(LightningModule):
                     "depthwise_conv_kernel_size": depthwise_conv_kernel_size,
                     "dropout": dropout,
                     **self.model.transcriber.placement_definition,
+                }
+            if paper_control is not None:
+                self.offline_native_definition = {
+                    "version": 3, "sequence_mode": sequence_mode, "control": paper_control,
+                    "input_dim": input_dim, "width": time_reduction_input_dim, "encoding_dim": encoding_dim,
+                    "heads": num_heads, "ffn": ffn_dim, "dropout": dropout,
+                    "conformer": [num_layers_block1, num_layers_block2, depthwise_conv_kernel_size]
+                    if self.control_kind in {"tadastride", "atome_conformer"} else None,
+                    "atome_auxiliary": atome_auxiliary,
                 }
         right_pad = right_context_length  # legacy only; offline pipeline omits this operation
         self.train_data_pipeline = torch.nn.Sequential(
@@ -683,6 +708,8 @@ class LibriSpeechRNNTModule(LightningModule):
             encoding_dim=model_cfg.get("encoding_dim", 512),
             **sequence_options_from_config(model_cfg),
             **placement_options_from_config(model_cfg),
+            paper_control=model_cfg.get("paper_control"),
+            atome_auxiliary=training_cfg.get("atome_auxiliary"),
             time_reduction_input_dim=model_cfg.get("time_reduction_input_dim", 128),
             time_reduction_stride=model_cfg.get("time_reduction_stride", 4),
             num_heads=model_cfg.get("num_heads", 8),
@@ -842,12 +869,21 @@ class LibriSpeechRNNTModule(LightningModule):
         prepended_targets[:, 0] = self.blank_idx
         prepended_target_lengths = batch.target_lengths + 1
 
-        output, src_lengths, _, _ = self.model(
-            batch.features,
-            batch.feature_lengths,
-            prepended_targets,
-            prepended_target_lengths,
-        )
+        auxiliary_losses = {}
+        if self.control_kind == "tadastride" or self.auxiliary is not None:
+            if self.control_kind == "tadastride":
+                encoded, src_lengths, penalty = self.model.transcriber.forward_with_penalty(
+                    batch.features, batch.feature_lengths)
+                auxiliary_losses["score"] = penalty
+            else:
+                encoded, src_lengths = self.model.transcribe(batch.features, batch.feature_lengths)
+                aed, ctc = self.auxiliary(encoded, src_lengths, batch.targets, batch.target_lengths)
+                auxiliary_losses = {"aed": 0.3 * aed, "ctc": 0.3 * ctc}
+            prediction, pred_lengths, _ = self.model.predict(prepended_targets, prepended_target_lengths, None)
+            output, src_lengths, _ = self.model.join(encoded, src_lengths, prediction, pred_lengths)
+        else:
+            output, src_lengths, _, _ = self.model(
+                batch.features, batch.feature_lengths, prepended_targets, prepended_target_lengths)
 
         # Clamp source lengths to output time dimension
         max_time = output.size(1)
@@ -868,6 +904,10 @@ class LibriSpeechRNNTModule(LightningModule):
             on_epoch=True,
             batch_size=bsz,
         )
+        # Keep validation checkpoint selection on the same RNN-T criterion as WWZip.
+        for name, values in auxiliary_losses.items():
+            self.log(f"Losses/{step_type}_{name}", values.mean(), batch_size=bsz)
+            loss = loss + values.sum()
         return loss
 
     def _rnnt_loss(self, output, targets, src_lengths, target_lengths):
@@ -990,7 +1030,10 @@ class LibriSpeechRNNTModule(LightningModule):
 
     def on_load_checkpoint(self, checkpoint):
         self.validate_tokenizer_checkpoint(checkpoint)
-        if self.sequence_mode == "offline" and checkpoint.get("offline_native_definition") != self.offline_native_definition:
+        definition = checkpoint.get("offline_native_definition")
+        if (self.sequence_mode == "offline" or (definition or {}).get("version") == 3) and definition != self.offline_native_definition:
+            if self.control_kind or (definition or {}).get("version") == 3:
+                raise ValueError("Checkpoint does not match the paper-control encoder definition")
             raise ValueError("Checkpoint does not match the offline natural-compression definition")
 
     def configure_optimizers(self):

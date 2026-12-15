@@ -59,6 +59,8 @@ def placement_sites(entry):
 
 def evaluation_layout(entry, model):
     """Match the requested placement or fixed-stride layout to the training model."""
+    if model.get('paper_control') is not None:
+        raise ValueError('Evaluate paper controls with eval_phone69_paper_control.py')
     stride = model['time_reduction_stride']
     compression = model['compression']
     if model.get('sequence_mode') != 'offline':

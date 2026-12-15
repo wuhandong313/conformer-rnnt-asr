@@ -49,10 +49,11 @@ def main(config_path):
         candidates.extend(glob.glob(os.path.join(checkpoint_dir, "last*.ckpt")))
         if config['model'].get('sequence_mode') == 'offline':
             candidates.extend(glob.glob(os.path.join(checkpoint_dir, "epoch-boundary-*.ckpt")))
+    check_definition = (config['model'].get('compression', {}).get('stages') is not None
+                        or config['model'].get('paper_control') is not None)
     checkpoint_path, resume_info = select_phone69_resume_checkpoint(
         candidates, config['data']['max_token_limit'],
-        expected_definition=(model.offline_native_definition
-                             if config['model'].get('compression', {}).get('stages') is not None else None))
+        expected_definition=model.offline_native_definition if check_definition else None)
     initial = None
     if checkpoint_path:
         print("Resuming from {}".format(checkpoint_path), flush=True)
@@ -83,7 +84,7 @@ def main(config_path):
         **({"initial_weights": initial} if initial else {}),
         **resume_info,
     }
-    if config['model'].get('compression', {}).get('stages') is not None:
+    if check_definition:
         state['offline_native_definition'] = model.offline_native_definition
 
     def save_status(**updates):
@@ -98,7 +99,8 @@ def main(config_path):
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if trainer.global_step % 100 == 0:
-                observed = getattr(pl_module.model.transcriber.compression, 'last_lengths', None)
+                compression = getattr(pl_module.model.transcriber, 'compression', None)
+                observed = getattr(compression, 'last_lengths', None)
                 updates = {}
                 if config['model'].get('segment_attention'):
                     layers = [layer.self_attn for block in pl_module.model.transcriber.conformer_blocks

@@ -37,6 +37,8 @@ def sample_indices(audio, per_quartile):
 
 def observe(model, counts, lengths, *, extrema_weights=None):
     """Observe the model execution and optionally aggregate routed weights by site."""
+    if getattr(model, "control_kind", None):
+        raise ValueError("Count paper controls with eval_phone69_paper_control.py")
     import torch
     from torch.nn import Linear
     from torchaudio.models.conformer import ConformerLayer

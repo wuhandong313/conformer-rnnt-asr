@@ -42,6 +42,8 @@ def layers(model):
 
 
 def stages(model):
+    if model.get('paper_control') is not None:
+        raise ValueError('Count paper controls with eval_phone69_paper_control.py')
     if model.get('sequence_mode') != 'offline':
         raise ValueError('Only whole-utterance offline models are supported')
     comp = model['compression']

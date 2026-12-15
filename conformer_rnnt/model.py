@@ -113,6 +113,7 @@ def conformer_rnnt_model(
     compression_mixer: Optional[dict] = None,
     compression_keep_rate: Optional[float] = None,
     sequence_mode: str = "legacy",
+    paper_control: Optional[dict] = None,
     encoder_num_layers: Optional[int] = None,
     compression_stages: Optional[List[dict]] = None,
     segment_attention: Optional[dict] = None,
@@ -132,7 +133,32 @@ def conformer_rnnt_model(
 
     All parameters are keyword-only to prevent positional confusion.
     """
-    if compression_stages is not None:
+    control = dict(paper_control or {})
+    kind = control.pop("method", None)
+    control_backends = {"tadastride_dense": "tadastride", "atome_conformer": "atome_conformer"}
+    if compression_execution_backend in control_backends:
+        expected = control_backends[compression_execution_backend]
+        if kind != expected:
+            raise ValueError(f"The {compression_execution_backend} backend requires paper_control.method: {expected}")
+        # The paper control handles reduction. The backbone's ordinary compressor is a passthrough.
+        compression_execution_backend = "reference"
+    if paper_control is not None:
+        if kind not in {"tadastride", "atome", "atome_conformer"}:
+            raise ValueError("Unknown paper_control.method")
+        if compression_execution_backend != "reference":
+            raise ValueError(f"Unsupported paper-control compression backend: {compression_execution_backend}")
+        if (sequence_mode != "offline" or compression_filter != "none" or compression_stages is not None
+                or compression_detector is not None or compression_mixer is not None
+                or compression_keep_rate is not None or right_context_length != 0
+                or compression_right_context_length is not None or encoder_num_layers is not None
+                or time_reduction_stride != 1 or segment_attention is not None):
+            raise ValueError("Paper controls require offline, stride-1 input and no additional compression")
+    if kind == "atome":
+        from conformer_rnnt.compression.atome import AToMeEncoder
+        transcriber = AToMeEncoder(input_dim=input_dim, output_dim=encoding_dim,
+                                   width=time_reduction_input_dim, num_heads=num_heads,
+                                   ffn_dim=ffn_dim, dropout=dropout, **control)
+    elif compression_stages is not None:
         if (sequence_mode != "offline" or right_context_length != 0
                 or compression_right_context_length is not None or compression_keep_rate is not None):
             raise ValueError("Staged compression is offline, without context partitions or a target rate")
@@ -152,7 +178,15 @@ def conformer_rnnt_model(
             raise ValueError("segment_attention requires explicit compression_stages")
         if encoder_num_layers is not None:
             raise ValueError("encoder_num_layers requires explicit compression_stages")
-        transcriber = ConformerEncoder(
+        encoder_class = ConformerEncoder
+        if kind == "tadastride":
+            from conformer_rnnt.compression.tadastride import TadaStrideEncoder
+            encoder_class = TadaStrideEncoder
+        elif kind == "atome_conformer":
+            from conformer_rnnt.compression.atome_conformer import ConformerAToMeEncoder
+            encoder_class = ConformerAToMeEncoder
+        transcriber = encoder_class(
+            **control,
             input_dim=input_dim,
             output_dim=encoding_dim,
             right_context_length=right_context_length,
@@ -228,6 +262,7 @@ def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> ConformerRNNT:
         num_symbols=num_symbols + 1,  # +blank
         **sequence_options_from_config(m),
         **placement_options_from_config(m),
+        paper_control=m.get("paper_control"),
         time_reduction_input_dim=m.get("time_reduction_input_dim", 128),
         time_reduction_stride=m.get("time_reduction_stride", 4),
         num_heads=m.get("num_heads", 8),
