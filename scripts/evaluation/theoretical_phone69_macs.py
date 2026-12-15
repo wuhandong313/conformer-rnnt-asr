@@ -55,16 +55,20 @@ def stages(model):
         site = item['after_layer']
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
-        if item['detector']['type'] not in ('cosine_diff', 'cosine_diff_peaks_only'):
+        if item['detector']['type'] not in ('cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema'):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')
-        kind = item['mixer']['type']
+        mixer = item['mixer']
+        kind = mixer['type']
         if kind not in ('learned', 'hard'):
             raise ValueError('Unsupported mixer')
         if kind == 'learned' and (item.get('window_size', 5) != 5
                                  or item.get('weight_predictor_mode') != 'five_frames'):
             raise ValueError('Only five_frames fusion is counted')
+        routing = mixer.get('routing', 'shared')
+        if routing not in ('shared', 'extrema_type') or (routing == 'extrema_type' and kind != 'learned'):
+            raise ValueError('Unsupported fusion weight routing')
         result[site] = item
     return result
 
@@ -159,9 +163,12 @@ def encoder_macs(model, trace):
         if n <= 1:  # Actual compressor bypasses the detector and mixer.
             continue
         width = model['input_dim'] if site == 0 else d
+        # Context means are pointwise; there is still one cosine dot per frame edge.
         out['detector_dots'] += (n - 1) * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)
+            # Each center evaluates the shared hidden layer and one output
+            # head. LayerNorm and routing itself are outside major MACs.
             out['fusion_mlp'] += k * (w * width * 32 + 32 * w)
             out['fusion_weighted_sum'] += k * w * width
     return out

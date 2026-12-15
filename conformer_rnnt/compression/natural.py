@@ -46,15 +46,22 @@ class NaturalPeakCompression(torch.nn.Module):
                 raise ValueError("Batched backend requires active cosine compression")
             return
         detector = detector or {"type": "cosine_diff"}
-        if detector["type"] not in {"raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only"}:
+        if detector["type"] not in {
+            "raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
+        }:
             raise ValueError("Offline natural compression requires a peak/valley detector")
         self.detector = build_detector(detector)
         self.mixer = build_mixer(
             mixer or {"type": "learned"}, feature_dim, window_size, weight_predictor_mode
         )
+        self._route_extrema = (
+            isinstance(self.mixer, LearnedWeightMixer) and self.mixer.routing == "extrema_type"
+        )
+        if self._route_extrema and detector["type"] not in {"cosine_diff", "cosine_context3_extrema"}:
+            raise ValueError("Extrema-type routing requires a cosine peak/valley detector")
         if execution_backend == "batched":
             if not isinstance(self.detector, CosineDiffPeaksDetector) or self.detector.preprocess != "none":
-                raise ValueError("Batched backend requires cosine_diff without distance-curve smoothing")
+                raise ValueError("Batched backend requires a cosine detector without distance-curve smoothing")
             if not isinstance(self.mixer, LearnedWeightMixer) or self.mixer.weight_predictor_mode != "five_frames":
                 raise ValueError("Batched backend requires a five_frames learned mixer")
             expected = 5 if self.mixer.weight_predictor_mode == "five_frames" else 9
@@ -69,6 +76,7 @@ class NaturalPeakCompression(torch.nn.Module):
                 input, lengths, self.mixer,
                 feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
                 peaks_only=self.detector.peaks_only,
+                distance_curve=self.detector.distance_curve,
             )
             stats = torch.stack((lengths.to(result_lengths.device), result_lengths)).detach().cpu().tolist()
             self.last_lengths = dict(input=stats[0], output=stats[1])
@@ -98,10 +106,17 @@ class NaturalPeakCompression(torch.nn.Module):
                 continue
             diff = (frames[1:] - frames[:-1]).abs().sum(dim=-1)
             with torch.no_grad():
-                indices, _ = self.detector.detect(frames, diff, diff.detach().cpu().numpy(), n)
-                indices = torch.unique(indices[(indices >= 0) & (indices < n)], sorted=True)
-                if indices.numel() == 0:
-                    indices = torch.zeros(1, dtype=torch.long, device=input.device)
+                detector_diff = diff.detach()
+                if detector_diff.dtype == torch.bfloat16:
+                    detector_diff = detector_diff.float()
+                detection_args = (frames, diff, detector_diff.cpu().numpy(), n)
+                if self._route_extrema:
+                    indices, _, center_types = self.detector.detect_typed(*detection_args)
+                else:
+                    indices, _ = self.detector.detect(*detection_args)
+                    indices = torch.unique(indices[(indices >= 0) & (indices < n)], sorted=True)
+                    if indices.numel() == 0:
+                        indices = torch.zeros(1, dtype=torch.long, device=input.device)
                 candidate_lengths.append(indices.numel())
                 if self.record_indices:
                     centre_trace.append(indices.tolist())
@@ -113,7 +128,10 @@ class NaturalPeakCompression(torch.nn.Module):
                     indices = torch.unique(expanded[(expanded >= 0) & (expanded < n)], sorted=True)
                 if self.record_indices:
                     retained_trace.append(indices.tolist())
-            output.append(self.mixer.mix(frames, indices, diff, n))
+            if self._route_extrema:
+                output.append(self.mixer.mix(frames, indices, diff, n, center_types=center_types))
+            else:
+                output.append(self.mixer.mix(frames, indices, diff, n))
         output_sizes = [x.size(0) for x in output]
         self.last_lengths = dict(input=sizes, output=output_sizes)
         self.last_candidate_lengths = candidate_lengths

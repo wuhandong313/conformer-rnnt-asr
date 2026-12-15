@@ -5,10 +5,18 @@ plateau midpoints, peak+1 mapping, natural cardinality and fallback frame 0.
 No target retention rate, threshold, or context partition is introduced.
 """
 
+from typing import Callable, Optional, Tuple, Union
+
 import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from conformer_rnnt.compression.detectors import (
+    CENTER_FALLBACK,
+    CENTER_PEAK,
+    CENTER_VALLEY,
+    adjacent_cosine_distances,
+)
 from conformer_rnnt.compression.feature_smoothing import (
     smooth_feature_frames,
     validate_smoothing_alpha,
@@ -17,18 +25,23 @@ from conformer_rnnt.compression.feature_smoothing import (
 
 def frame_mask_from_cosine_distances(
     distances: Tensor, lengths: Tensor, *, peaks_only: bool = False,
-) -> Tensor:
+    return_center_types: bool = False,
+) -> Union[Tensor, Tuple[Tensor, Tensor]]:
     """Return selected [B,T] frame mask for raw distances [B,T-1].
 
     ``lengths`` are feature-frame lengths, so a length n has n-1 distances.
     This helper deliberately retains NaN comparison semantics of find_peaks.
+    Optionally also return the peak and valley bits at each frame.
     """
     batch, width = distances.shape
     device = distances.device
     frame_width = width + 1
     scores_length = (lengths.to(device=device, dtype=torch.long) - 1).clamp(min=0, max=width)
     if width == 0:
-        return (lengths.to(device=device) > 0).unsqueeze(1)
+        frame_mask = (lengths.to(device=device) > 0).unsqueeze(1)
+        if return_center_types:
+            return frame_mask, torch.full_like(frame_mask, CENTER_FALLBACK, dtype=torch.long)
+        return frame_mask
 
     position = torch.arange(width, device=device).expand(batch, -1)
     # Every maximal equal-value plateau has its first and last index.  cummax
@@ -46,25 +59,31 @@ def frame_mask_from_cosine_distances(
     # scores as neighbours. Rows with <3 distances have no extrema.
     interior = midpoint & (starts > 0) & (ends + 1 < scores_length[:, None]) & (position < scores_length[:, None])
     peak = interior & (distances > left) & (distances > right)
-    frame_mask = F.pad(peak, (1, 0))
+    peak_frames = F.pad(peak, (1, 0))
+    frame_mask = peak_frames
     if not peaks_only:
         valley = interior & (distances < left) & (distances < right)
-        frame_mask = frame_mask | F.pad(valley, (0, 1))
+        valley_frames = F.pad(valley, (0, 1))
+        frame_mask = frame_mask | valley_frames
     fallback = (lengths.to(device=device) > 0) & ~frame_mask.any(dim=1)
     # Non-in-place expression also avoids surprising aliases for autograd.
     frame_mask = frame_mask | (fallback[:, None] & (torch.arange(frame_width, device=device)[None, :] == 0))
+    if return_center_types:
+        center_types = peak_frames.to(torch.long) * CENTER_PEAK
+        if not peaks_only:
+            center_types = center_types | (valley_frames.to(torch.long) * CENTER_VALLEY)
+        return frame_mask, center_types
     return frame_mask
 
 
 def batched_natural_cosine_fusion(
     input: Tensor, lengths: Tensor, mixer, feature_smoothing_alpha: float = 0.0,
-    *, peaks_only: bool = False,
+    *, peaks_only: bool = False, distance_curve: Optional[Callable] = None,
 ):
     """Return compressed features, lengths, and selected mask.
 
     A single batch-level scalar synchronization is used to allocate only the
     observed maximum retained length. It is not a retention budget or quota.
-    The five-frame mixer retains its original predictor parameters.
     Optional temporal feature smoothing precedes cosine computation only;
     predictor inputs and fusion windows always use original features.
     """
@@ -100,9 +119,15 @@ def batched_natural_cosine_fusion(
         detection_input = input
         if feature_smoothing_alpha > 0:
             detection_input = smooth_feature_frames(input, feature_smoothing_alpha, lengths)
-        normalized = F.normalize(detection_input, dim=-1)
-        distances = 1.0 - (normalized[:, 1:] * normalized[:, :-1]).sum(dim=-1)
-        frame_mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
+        distances = (adjacent_cosine_distances(detection_input) if distance_curve is None
+                     else distance_curve(detection_input, lengths))
+        frame_types = None
+        if getattr(mixer, 'routing', 'shared') == 'extrema_type':
+            frame_mask, frame_types = frame_mask_from_cosine_distances(
+                distances, lengths, peaks_only=peaks_only, return_center_types=True,
+            )
+        else:
+            frame_mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
         counts = frame_mask.sum(dim=1)
         max_count = int(counts.max().item())
         if max_count == 0:
@@ -116,19 +141,21 @@ def batched_natural_cosine_fusion(
         pos = centres[:, :, None] + offsets
         n = lengths.to(device=input.device, dtype=torch.long)
         valid_window = selected[:, :, None] & (pos >= 0) & (pos < n[:, None, None])
+        mixer_options = {}
+        if frame_types is not None:
+            mixer_options['center_types'] = frame_types.gather(1, centres).masked_fill(~selected, CENTER_FALLBACK)
+            # Singletons bypass fusion, so exclude them from the routed windows.
+            valid_window = valid_window & (n != 1)[:, None, None]
         # Predictor boundary rule: replicate closest valid frame, exactly as
         # the reference predictor does. Zero-length rows are masked later.
         clipped = torch.minimum(pos.clamp(min=0), (n - 1).clamp(min=0)[:, None, None])
     rows = torch.arange(batch, device=input.device)[:, None, None]
     windows = input[rows, clipped]
     windows = torch.where(selected[:, :, None, None], windows, torch.zeros_like(windows))
-    logits = mixer.weight_predictor(windows.reshape(batch, max_count, window * feature))
-    weights = torch.softmax(logits, dim=-1) * valid_window.to(logits.dtype)
-    denominator = weights.sum(dim=-1, keepdim=True)
-    # Reference normalisation is kept for every real centre; only batch padding
-    # receives denominator 1 to avoid creating artificial 0/0.
-    denominator = torch.where(selected[:, :, None], denominator, torch.ones_like(denominator))
-    output = (windows * (weights / denominator).unsqueeze(-1)).sum(dim=2)
+    weights = mixer.predict_weights(
+        windows.reshape(batch, max_count, window * feature), valid_window, **mixer_options,
+    )
+    output = (windows * weights.unsqueeze(-1)).sum(dim=2)
     # The reference returns the single original frame without calling its mixer.
     bypass = (n == 1)[:, None, None] & selected[:, :, None]
     centre_frame = input[torch.arange(batch, device=input.device)[:, None], centres]

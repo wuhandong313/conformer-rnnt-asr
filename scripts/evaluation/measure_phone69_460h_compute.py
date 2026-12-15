@@ -35,8 +35,9 @@ def sample_indices(audio, per_quartile):
     return sorted(selected)
 
 
-def observe(model, counts, lengths):
-    """Attach observers to this model instance. Hooks never change a tensor."""
+def observe(model, counts, lengths, *, extrema_weights=None):
+    """Observe the model execution and optionally aggregate routed weights by site."""
+    import torch
     from torch.nn import Linear
     from torchaudio.models.conformer import ConformerLayer
     from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector
@@ -81,6 +82,24 @@ def observe(model, counts, lengths):
         elif not isinstance(module.mixer, HardSelectMixer):
             raise ValueError("Unsupported fusion rule")
 
+    def routed_weight_observer(mixer, summary):
+        predict = mixer.predict_weights
+        head = mixer.weight_predictor[-1]
+
+        def predict_and_count(features, valid, center_types):
+            weights = predict(features, valid, center_types)
+            active = valid.any(dim=-1)
+            types = center_types[active]
+            # The fallback uses a functional linear with averaged parameters,
+            # so the hooks on the three registered heads do not see it.
+            counts["fusion_mlp"] += int((types == 0).sum()) * head.in_features * head.out_features
+            if summary is not None:
+                summary["counts"] += torch.bincount(types, minlength=4)
+                summary["sums"].index_add_(0, types, weights[active].detach().to(torch.float64))
+            return weights
+
+        mixer.predict_weights = predict_and_count
+
     encoder = model.model.transcriber
     for layer in encoder.modules():
         if isinstance(layer, ConformerLayer):
@@ -95,6 +114,17 @@ def observe(model, counts, lengths):
     for module in encoder.compression.modules():
         if isinstance(module, Linear):
             module.register_forward_hook(linear_hook("fusion_mlp"))
+    schedule = encoder.compression
+    for stage, definition in zip(getattr(schedule, "stages", ()),
+                                 getattr(schedule, "definitions", ()), strict=True):
+        mixer = stage.mixer
+        if getattr(mixer, "routing", "shared") == "extrema_type":
+            summary = None
+            if extrema_weights is not None:
+                summary = dict(counts=torch.zeros(4, dtype=torch.long),
+                               sums=torch.zeros((4, mixer.window_size), dtype=torch.float64))
+                extrema_weights[definition["after_layer"]] = summary
+            routed_weight_observer(mixer, summary)
 
     predictor = model.model.predictor
     predictor_weights = sum(m.weight.numel() for m in predictor.modules() if isinstance(m, Linear))

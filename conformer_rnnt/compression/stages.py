@@ -36,12 +36,31 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
         if (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
-                or detector.get("type") not in ("cosine_diff", "cosine_diff_peaks_only")
+                or detector.get("type") not in (
+                    "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
+                )
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
-        if not isinstance(mixer, dict) or mixer not in ({"type": "learned"}, {"type": "hard"}):
+        if (not isinstance(mixer, dict) or mixer.get("type") not in ("learned", "hard")
+                or set(mixer) - {"type", "input_normalization", "routing"}):
             raise ValueError("Placement stages support learned five_frames or hard frame retention")
+        if "input_normalization" in mixer:
+            norm = mixer["input_normalization"]
+            if mixer["type"] != "learned" or norm not in ("none", "layer_norm"):
+                raise ValueError("Placement input normalization requires a learned mixer and none or layer_norm")
+            if norm == "none":
+                del mixer["input_normalization"]
+        if "routing" in mixer:
+            routing = mixer["routing"]
+            if mixer["type"] != "learned" or routing not in ("shared", "extrema_type"):
+                raise ValueError("Placement routing requires a learned mixer and shared or extrema_type")
+            if routing == "extrema_type" and detector["type"] not in (
+                "cosine_diff", "cosine_context3_extrema",
+            ):
+                raise ValueError("Extrema-type routing requires a cosine peak/valley detector")
+            if routing == "shared":
+                del mixer["routing"]
         radius = stage.get("neighborhood_radius", 0)
         if type(radius) is not int or radius < 0:
             raise ValueError("neighborhood_radius must be a non-negative integer")
