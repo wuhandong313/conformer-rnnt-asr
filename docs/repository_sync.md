@@ -1,5 +1,20 @@
 # 原仓库分支与三端同步
 
+## 2026-12-15 · Phone69 主线
+
+在 `main` 上选择 [configs](../configs/) 中对应的 YAML 即可复用以下实验。原实验分支保留训练时的实现，复现特定历史结果时以该次运行记录中的提交和配置为准。
+
+| 实验 | 合入的分支版本 | 关键配置 |
+| --- | --- | --- |
+| 三帧上下文峰谷与仅波峰 | `mel-context3-extrema` 和 `mel-context3-peaks` | 检测器分别为 `cosine_context3_extrema` 和 `cosine_context3_peaks`。仅波峰的三头路由还会计算相邻帧距离。 |
+| 双阈值与七帧门控 | `mel-diff-threshold`、`l1-gate7-coverage`、`mel-l5-gate7-coverage` | 由 `model.compression.stages` 决定检测器、融合方式和层位置。 |
+| [峰谷分段和固定分段注意力](phone69_natural_segment_attention.md) | `gate7-extrema-segment-attention` | `model.segment_attention.method` 为 `extrema` 或 `fixed`。固定分段使用开发集校准的逐层计数。 |
+| [TadaStride 和 A-ToMe](phone69_paper_controls.md) | `tadastride-validation-fixes`、`atome-conformer-control` | `model.paper_control.method` 选择对比模型。D144 的 16 轮和 50 轮配置是同一次训练的两个阶段。 |
+
+表中实验分支均带 `codex/` 前缀。分层压缩和固定步长使用 [placement 评估脚本](../scripts/evaluation/eval_phone69_placement_checkpoint.py)。TadaStride 和 A-ToMe 使用[对比模型评估脚本](../scripts/evaluation/eval_phone69_paper_control.py)，以计入对齐或合并操作。中文词表实验与早期历史分支保持独立。
+
+## 2026-10-15 · 历史迁移记录
+
 当前本地文件布局以 [FILE_LAYOUT.md](FILE_LAYOUT.md) 为准。以下分支与迁移清单记录 2026-10-15 历史状态；当前主线已清理九帧、100h、IPA、Word-BPE 和作废实验；历史实验分支保留原样。
 
 2026-10-15 按用户要求收拢工作树，各实验保留为独立分支。默认工作分支为 `main`。
