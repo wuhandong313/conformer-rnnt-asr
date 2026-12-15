@@ -63,7 +63,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         counts["encoder_weights"] -= 2 * (t - m) * d * d
         counts["attention_products"] -= 2 * (t - m) * t * d
         counts["fusion_weighted_sum"] += t * d
-        if module.reference is None:
+        if module.reference is None and getattr(module, "segment_size", None) is None:
             counts["detector_dots"] += (t - 1) * d
 
     def linear_hook(category):

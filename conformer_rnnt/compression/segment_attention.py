@@ -13,8 +13,13 @@ def segment_options(options, depth):
         raise ValueError("segment_attention must be a mapping")
     if options == {"method": "extrema"}:
         return dict(method="extrema")
+    if set(options) == {"method", "segment_size"} and options["method"] == "fixed":
+        size = options["segment_size"]
+        if type(size) is not int or size < 1:
+            raise ValueError("segment_size must be a positive integer")
+        return dict(method="fixed", segment_size=size)
     if set(options) != {"method", "reference_counts"} or options["method"] != "fixed":
-        raise ValueError("Use natural extrema, or fixed time intervals with reference_counts")
+        raise ValueError("Fixed attention needs exactly one of segment_size or reference_counts")
     pairs = options["reference_counts"]
     if not isinstance(pairs, list) or len(pairs) != depth:
         raise ValueError("Fixed segmentation needs [queries, segments] for every encoder layer")
@@ -29,13 +34,19 @@ def segment_options(options, depth):
     return dict(method="fixed", reference_counts=[list(pair) for pair in pairs])
 
 
-def segment_boundaries(x, lengths, reference=None):
+def segment_boundaries(x, lengths, reference=None, *, segment_size=None):
     """Half-open spans, following the native peak+1 and valley frame convention.
 
     Real extrema at the same frame form one boundary. A nonempty flat or
     monotone sequence forms one span. Padded spans have length zero.
     """
     batch, time, _ = x.shape
+    if segment_size is not None:
+        # Anchor at frame zero. Only the last span may be short, and padding
+        # never contributes to the segment mean or its attention bias.
+        counts = (lengths + segment_size - 1) // segment_size
+        offsets = torch.arange(0, time + segment_size, segment_size, device=x.device)
+        return offsets[None, :].minimum(lengths[:, None]), counts
     if reference is None:
         distances = adjacent_cosine_distances(x.detach())
         starts = frame_mask_from_cosine_distances(distances, lengths)
@@ -59,9 +70,10 @@ def segment_boundaries(x, lengths, reference=None):
 class SegmentAttention(nn.Module):
     """Self-attention on [time,batch,dim], with unmodified dense-checkpoint parameters."""
 
-    def __init__(self, original, reference=None):
+    def __init__(self, original, reference=None, *, segment_size=None):
         super().__init__()
         self.reference = reference
+        self.segment_size = segment_size
         self.embed_dim = original.embed_dim
         self.num_heads = original.num_heads
         self.dropout = original.dropout
@@ -88,7 +100,9 @@ class SegmentAttention(nn.Module):
             raise ValueError("Expected a boolean [batch,time] right-padding mask")
         lengths = (~padding).sum(1)
         x = x.masked_fill(padding.unsqueeze(-1), 0)
-        cuts, self.last_segment_counts = segment_boundaries(x, lengths, self.reference)
+        cuts, self.last_segment_counts = segment_boundaries(
+            x, lengths, self.reference, segment_size=self.segment_size
+        )
         counts = cuts.diff(dim=1)
 
         # A prefix sum makes every valid input contribute to exactly one differentiable mean.

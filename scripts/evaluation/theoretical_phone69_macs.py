@@ -133,6 +133,15 @@ def segment_counts(lengths, pairs):
     return counts
 
 
+def fixed_segment_counts(lengths, options):
+    if 'segment_size' in options:
+        size = options['segment_size']
+        if type(size) is not int or size < 1 or 'reference_counts' in options:
+            raise ValueError('Invalid fixed segment size or conflicting calibration')
+        return [(n + size - 1) // size for n in lengths]
+    return segment_counts(lengths, options['reference_counts'])
+
+
 def observed_trace(model, raw, row):
     def retain(site, current):
         if site == 0 and model['time_reduction_stride'] != 1:
@@ -155,7 +164,7 @@ def observed_trace(model, raw, row):
         if n is None or len(n) != len(lengths) or any(type(k) is not int or not 1 <= k <= t for k, t in zip(n, lengths)):
             raise ValueError('Missing or invalid observed attention segment counts')
         opts = model['segment_attention']
-        if opts['method'] == 'fixed' and n != segment_counts(lengths, opts['reference_counts']):
+        if opts['method'] == 'fixed' and n != fixed_segment_counts(lengths, opts):
             raise ValueError('Observed fixed segmentation does not match its timing grid')
         trace['attention_segments'] = n
     return trace
@@ -202,8 +211,9 @@ def projected_trace(model, raw, rates, attention_rates=None):
             stage['candidates'] = max(stage['output_frames'], int(value + Fraction(1, 2)))
     if 'segment_attention' in model:
         opts = model['segment_attention']
-        pairs = opts['reference_counts'] if opts['method'] == 'fixed' else attention_rates
-        trace['attention_segments'] = segment_counts(trace['layer_frames'], pairs)
+        lengths = trace['layer_frames']
+        trace['attention_segments'] = (fixed_segment_counts(lengths, opts) if opts['method'] == 'fixed'
+                                       else segment_counts(lengths, attention_rates))
     return trace
 
 

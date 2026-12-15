@@ -30,6 +30,7 @@ from scripts.evaluation.theoretical_phone69_macs import (
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "configs/server_phone69_460h_l1_gate7_extrema_attention_ft_s42_e20.yaml"
+FIXED4 = ROOT / "configs/server_phone69_460h_l1_gate7_fixed4_attention_ft_s42_e20.yaml"
 
 
 def reference_cuts(x):
@@ -59,14 +60,28 @@ class TestSegmentAttention(unittest.TestCase):
         bounds, total = segment_boundaries(seq[None], torch.tensor([len(seq)]))
         self.assertEqual(bounds[0, : total[0] + 1].tolist(), reference_cuts(seq))
 
+    def test_fixed_four_frame_boundaries(self):
+        n = torch.arange(14)
+        cuts, counts = segment_boundaries(torch.randn(14, 13, 8), n, segment_size=4)
+        for i in n.tolist():
+            expected = list(range(0, i, 4)) + [i]
+            self.assertEqual(counts[i].item(), len(expected) - 1)
+            self.assertEqual(cuts[i, :len(expected)].tolist(), expected)
+            self.assertTrue(cuts[i, len(expected):].eq(i).all())
+        for size in (0, -1, 1.5, True):
+            with self.assertRaises(ValueError):
+                segment_options(dict(method="fixed", segment_size=size), 10)
+        with self.assertRaises(ValueError):
+            segment_options(dict(method="fixed", segment_size=4, reference_counts=[[4, 1]]), 1)
+
     def test_batched_forward_and_gradients_match_independent_attention(self):
         base = torch.nn.MultiheadAttention(16, 4, dropout=0)
         x = torch.randn(41, 4, 16, requires_grad=True)
         n = torch.tensor([41, 26, 1, 0])
         mask = torch.arange(41)[None] >= n[:, None]
         weights = torch.randn_like(x)
-        for ref in [None, [40, 13]]:
-            model = SegmentAttention(base, ref)
+        for ref, size in [(None, None), ([40, 13], None), (None, 4)]:
+            model = SegmentAttention(base, ref, segment_size=size)
             y, _ = model(x, x, x, key_padding_mask=mask)
             reference = []
             for i, length in enumerate(n.tolist()):
@@ -75,7 +90,9 @@ class TestSegmentAttention(unittest.TestCase):
                     continue
                 q = x[:length, i : i + 1]
                 cuts = reference_cuts(q[:, 0])
-                if ref:
+                if size:
+                    cuts = list(range(0, length, size)) + [length]
+                elif ref:
                     m = max(1, min(length, (2 * length * ref[1] + ref[0]) // (2 * ref[0])))
                     cuts = [k * length // m for k in range(m + 1)]
                 sizes = q.new_tensor(np.diff(cuts))
@@ -96,11 +113,17 @@ class TestSegmentAttention(unittest.TestCase):
         self.assertEqual(model(empty, empty, empty)[0].shape, empty.shape)
 
     def test_training_checkpoint_and_profile(self):
+        self.check_recipe(RECIPE)
+
+    def test_fixed4_training_checkpoint_and_profile(self):
+        self.check_recipe(FIXED4)
+
+    def check_recipe(self, recipe):
         import sys
 
         with patch.object(sys, "path", [str(ROOT / "scripts/evaluation"), *sys.path]):
             from measure_phone69_460h_compute import observe
-        cfg = yaml.safe_load(RECIPE.read_text())
+        cfg = yaml.safe_load(recipe.read_text())
         torch.set_num_threads(2)
         with tempfile.TemporaryDirectory() as directory:
             stats = Path(directory) / "stats.json"
@@ -163,8 +186,16 @@ class TestSegmentAttention(unittest.TestCase):
         self.assertEqual(pooled_attention_totals(m, [row]), [list(pair) for pair in zip(lengths, memory)])
         self.assertIsNone(pooled_attention_totals(dense_cfg["model"], [row]))
         rates = calibrate(m, [61], [row])
-        with self.assertRaises(ValueError):
-            projected_trace(m, 3001, rates)
+        if recipe == FIXED4:
+            self.assertEqual(m["segment_attention"], {"method": "fixed", "segment_size": 4})
+            self.assertEqual(memory, [(n + 3) // 4 for n in lengths])
+            self.assertEqual(len(memory), 10)
+            self.assertEqual(projected_trace(m, 3001, rates)["attention_segments"][0], 751)
+            with self.assertRaises(ValueError):
+                observed_trace(m, 61, dict(row, attention_segments=[15, *memory[1:]]))
+        else:
+            with self.assertRaises(ValueError):
+                projected_trace(m, 3001, rates)
         self.assertEqual(projected_trace(m, 61, rates, list(zip(lengths, memory))), trace)
         self.assertRaises(ValueError, segment_options, {"method": "extrema", "group_size": 4}, 10)
         self.assertRaises(ValueError, segment_options, {"method": "fixed", "reference_counts": [[2, 3]]}, 1)

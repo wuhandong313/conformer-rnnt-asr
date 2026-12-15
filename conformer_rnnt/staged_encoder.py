@@ -59,7 +59,9 @@ class StagedConformerEncoder(torch.nn.Module):
             pairs = options.get("reference_counts", [None] * num_layers)
             layers = [layer for block in self.conformer_blocks for layer in block.conformer_layers]
             for layer, reference in zip(layers, pairs):
-                layer.self_attn = SegmentAttention(layer.self_attn, reference)
+                layer.self_attn = SegmentAttention(
+                    layer.self_attn, reference, segment_size=options.get("segment_size")
+                )
 
     def forward(self, input: Tensor, lengths: Tensor) -> Tuple[Tensor, Tensor]:
         self.compression.start_batch(lengths)
