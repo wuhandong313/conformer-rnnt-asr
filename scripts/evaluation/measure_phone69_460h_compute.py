@@ -40,7 +40,9 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     import torch
     from torch.nn import Linear
     from torchaudio.models.conformer import ConformerLayer
-    from conformer_rnnt.compression.detectors import CosineDiffPeaksDetector, CosineDiffThresholdDetector
+    from conformer_rnnt.compression.detectors import (
+        CosineContext3PeaksDetector, CosineDiffPeaksDetector, CosineDiffThresholdDetector,
+    )
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
     from conformer_rnnt.compression.coverage_gate import CoverageGate
@@ -94,7 +96,12 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             # The reference implementation returns these frames without invoking the mixer.
             return
         d = inputs[0].shape[-1]
-        counts["detector_dots"] += max(0, n - 1) * d
+        dots = (n - 1) * d
+        if isinstance(module.detector, CosineContext3PeaksDetector) and getattr(
+            module.mixer, "routing", "shared",
+        ) == "extrema_type":
+            dots *= 2  # Context pairs select centers; adjacent pairs assign their types.
+        counts["detector_dots"] += dots
         if isinstance(module.mixer, LearnedWeightMixer):
             counts["fusion_weighted_sum"] += k * module.mixer.window_size * d
         elif not isinstance(module.mixer, HardSelectMixer):

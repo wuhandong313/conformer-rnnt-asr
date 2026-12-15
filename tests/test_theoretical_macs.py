@@ -85,6 +85,17 @@ class TheoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'routing'):
             theory.encoder_macs(model, trace)
 
+    def test_context_peak_routing_counts_context_and_adjacent_dots(self):
+        model = self.config('E05')
+        model['compression']['stages'][0]['detector']['type'] = 'cosine_context3_peaks'
+        trace = theory.frame_trace(model, 10, lambda site, n: 4)
+        base = theory.encoder_macs(model, trace)
+        model['compression']['stages'][0]['mixer']['routing'] = 'extrema_type'
+        routed = theory.encoder_macs(model, trace)
+        self.assertEqual(base['detector_dots'], 9 * model['input_dim'])
+        self.assertEqual(routed['detector_dots'], 2 * base['detector_dots'])
+        self.assertEqual(routed['fusion_mlp'], base['fusion_mlp'])
+
     def test_reference_decoder_is_prescribed_path(self):
         result = theory.reference_decoder_macs(self.config('E09'), 126, 98)
         self.assertEqual(result, dict(predictor=99 * 294912, joiner=224 * 17920))

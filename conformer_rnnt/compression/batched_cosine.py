@@ -80,6 +80,7 @@ def batched_natural_cosine_fusion(
     input: Tensor, lengths: Tensor, mixer, feature_smoothing_alpha: float = 0.0,
     *, peaks_only: bool = False, distance_curve: Optional[Callable] = None,
     threshold_mask: Optional[Callable] = None,
+    route_from_adjacent: bool = False,
 ):
     """Return compressed features, lengths, and selected mask.
 
@@ -125,6 +126,11 @@ def batched_natural_cosine_fusion(
         frame_types = None
         if threshold_mask is not None:
             frame_mask = threshold_mask(distances, lengths)
+        elif route_from_adjacent:
+            frame_mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
+            _, frame_types = frame_mask_from_cosine_distances(
+                adjacent_cosine_distances(detection_input), lengths, return_center_types=True,
+            )
         elif getattr(mixer, 'routing', 'shared') == 'extrema_type':
             frame_mask, frame_types = frame_mask_from_cosine_distances(
                 distances, lengths, peaks_only=peaks_only, return_center_types=True,

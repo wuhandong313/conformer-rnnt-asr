@@ -41,7 +41,7 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
         elif (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
                 or detector.get("type") not in (
-                    "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
+                    "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema", "cosine_context3_peaks",
                 )
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
@@ -74,7 +74,7 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             if mixer["type"] != "learned" or routing not in ("shared", "extrema_type"):
                 raise ValueError("Placement routing requires a learned mixer and shared or extrema_type")
             if routing == "extrema_type" and detector["type"] not in (
-                "cosine_diff", "cosine_context3_extrema",
+                "cosine_diff", "cosine_context3_extrema", "cosine_context3_peaks",
             ):
                 raise ValueError("Extrema-type routing requires a cosine peak/valley detector")
             if routing == "shared":

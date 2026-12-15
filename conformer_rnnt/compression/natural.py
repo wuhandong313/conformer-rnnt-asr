@@ -11,7 +11,7 @@ from torch import Tensor
 from torch.nn.utils.rnn import pad_sequence
 
 from conformer_rnnt.compression.detectors import (
-    build_detector, CosineDiffPeaksDetector, CosineDiffThresholdDetector,
+    build_detector, CosineContext3PeaksDetector, CosineDiffPeaksDetector, CosineDiffThresholdDetector,
 )
 from conformer_rnnt.compression.mixers import build_mixer, LearnedWeightMixer
 from conformer_rnnt.compression.batched_cosine import batched_natural_cosine_fusion
@@ -50,7 +50,7 @@ class NaturalPeakCompression(torch.nn.Module):
         detector = detector or {"type": "cosine_diff"}
         if detector["type"] not in {
             "raw", "savgol", "fir", "cosine_diff", "cosine_diff_peaks_only", "cosine_context3_extrema",
-            "cosine_diff_threshold",
+            "cosine_context3_peaks", "cosine_diff_threshold",
         }:
             raise ValueError("Unknown offline natural compression detector")
         self.detector = build_detector(detector)
@@ -60,7 +60,9 @@ class NaturalPeakCompression(torch.nn.Module):
         self._route_extrema = (
             isinstance(self.mixer, LearnedWeightMixer) and self.mixer.routing == "extrema_type"
         )
-        if self._route_extrema and detector["type"] not in {"cosine_diff", "cosine_context3_extrema"}:
+        if self._route_extrema and detector["type"] not in {
+            "cosine_diff", "cosine_context3_extrema", "cosine_context3_peaks",
+        }:
             raise ValueError("Extrema-type routing requires a cosine peak/valley detector")
         if execution_backend == "batched":
             if not (isinstance(self.detector, CosineDiffThresholdDetector)
@@ -81,6 +83,8 @@ class NaturalPeakCompression(torch.nn.Module):
             else:
                 options = dict(feature_smoothing_alpha=self.detector.feature_smoothing_alpha,
                                peaks_only=self.detector.peaks_only, distance_curve=self.detector.distance_curve)
+                if self._route_extrema and isinstance(self.detector, CosineContext3PeaksDetector):
+                    options["route_from_adjacent"] = True
             output, result_lengths, selected = batched_natural_cosine_fusion(
                 input, lengths, self.mixer, **options,
             )

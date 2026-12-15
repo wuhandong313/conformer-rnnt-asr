@@ -56,7 +56,8 @@ def stages(model):
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
         if item['detector']['type'] not in (
-                'cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema', 'cosine_diff_threshold'):
+                'cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema',
+                'cosine_context3_peaks', 'cosine_diff_threshold'):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')
@@ -234,8 +235,11 @@ def encoder_macs(model, trace):
         if n <= 1:  # Actual compressor bypasses the detector and mixer.
             continue
         width = model['input_dim'] if site == 0 else d
-        # Context means are pointwise; there is still one cosine dot per frame edge.
-        out['detector_dots'] += (n - 1) * width
+        # Context means are pointwise arithmetic. Context selection with extrema
+        # routing also compares adjacent frames to determine each center's type.
+        routed_context = (schedule[site]['detector']['type'] == 'cosine_context3_peaks'
+                          and schedule[site]['mixer'].get('routing') == 'extrema_type')
+        out['detector_dots'] += (n - 1) * width * (2 if routed_context else 1)
         if schedule[site]['mixer']['type'] == 'coverage_gate':
             # Both heads are evaluated for every candidate before packing.
             out['fusion_mlp'] += stage['candidates'] * ((7 * width + 6) * 32 + 32 * 8)
