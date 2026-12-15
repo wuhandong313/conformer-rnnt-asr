@@ -63,7 +63,7 @@ def evaluation_layout(entry, model):
     compression = model['compression']
     if model.get('sequence_mode') != 'offline':
         raise ValueError('Expected the offline Phone69 encoder')
-    if compression == {'filter': 'none'}:
+    if compression == {'filter': 'none'} or (compression.get('stages') == [] and 'segment_attention' in model):
         if (type(entry.get('stride')) is not int or entry['stride'] != stride or stride < 1
                 or 'position' in entry or 'positions' in entry):
             raise ValueError('Manifest stride differs from the fixed-stride model')

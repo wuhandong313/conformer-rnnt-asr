@@ -14,12 +14,16 @@ from conformer_rnnt.compression.coverage_gate import CoverageGate
 from conformer_rnnt.compression.natural import NaturalPeakCompression
 
 
-def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[dict]:
+def normalize_compression_stages(
+    stages: List[dict], num_layers: int, *, allow_empty: bool = False,
+) -> List[dict]:
     """Reject ambiguous or unsupported stage recipes instead of ignoring them."""
     if type(num_layers) is not int or num_layers < 1:
         raise ValueError("Staged compression requires a positive integer model.num_layers")
-    if not isinstance(stages, list) or not stages:
-        raise ValueError("compression.stages must be a non-empty list")
+    if not isinstance(stages, list):
+        raise ValueError("compression.stages must be a list")
+    if not stages and not allow_empty:
+        raise ValueError("Empty compression.stages requires segment_attention")
     allowed = {
         "after_layer", "detector", "mixer", "window_size",
         "weight_predictor_mode", "neighborhood_radius",
@@ -127,7 +131,9 @@ def placement_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any
     return {
         **({"segment_attention": model_config["segment_attention"]} if "segment_attention" in model_config else {}),
         "encoder_num_layers": num_layers,
-        "compression_stages": normalize_compression_stages(compression["stages"], num_layers),
+        "compression_stages": normalize_compression_stages(
+            compression["stages"], num_layers, allow_empty="segment_attention" in model_config,
+        ),
     }
 
 
@@ -136,7 +142,7 @@ class CompressionSchedule(torch.nn.Module):
 
     def __init__(
         self, stages: List[dict], num_layers: int, input_dim: int, hidden_dim: int,
-        *, execution_backend: str = "reference",
+        *, execution_backend: str = "reference", allow_empty: bool = False,
     ):
         super().__init__()
         if execution_backend not in ("reference", "batched"):
@@ -144,7 +150,7 @@ class CompressionSchedule(torch.nn.Module):
         self._execution_backend = execution_backend
         self.definitions = []
         modules = []
-        for stage in normalize_compression_stages(stages, num_layers):
+        for stage in normalize_compression_stages(stages, num_layers, allow_empty=allow_empty):
             dim = input_dim if stage["after_layer"] == 0 else hidden_dim
             self.definitions.append({
                 **stage, "feature_dim": dim,

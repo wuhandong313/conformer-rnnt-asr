@@ -20,6 +20,7 @@ from conformer_rnnt.compression.segment_attention import (
     segment_options,
 )
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
+from conformer_rnnt.model import conformer_rnnt_model_from_config
 from scripts.evaluation.theoretical_phone69_macs import (
     calibrate,
     encoder_macs,
@@ -31,6 +32,7 @@ from scripts.evaluation.theoretical_phone69_macs import (
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "configs/server_phone69_460h_l1_gate7_extrema_attention_ft_s42_e20.yaml"
 FIXED4 = ROOT / "configs/server_phone69_460h_l1_gate7_fixed4_attention_ft_s42_e20.yaml"
+STRIDE4 = ROOT / "configs/server_phone69_460h_offline_stride4_fixed4_attention_dim192_s42_e50.yaml"
 
 
 def reference_cuts(x):
@@ -117,6 +119,74 @@ class TestSegmentAttention(unittest.TestCase):
 
     def test_fixed4_training_checkpoint_and_profile(self):
         self.check_recipe(FIXED4)
+
+    def test_stride4_fixed4_without_detector_or_gate(self):
+        import sys
+
+        with patch.object(sys, "path", [str(ROOT / "scripts/evaluation"), *sys.path]):
+            from eval_phone69_placement_checkpoint import evaluation_layout
+            from measure_phone69_460h_compute import observe
+        torch.set_num_threads(2)
+        cfg = yaml.safe_load(STRIDE4.read_text())
+        model = cfg["model"]
+        self.assertEqual(evaluation_layout({"stride": 4}, model), {"stride": 4})
+        with self.assertRaises(ValueError):
+            evaluation_layout({"stride": 2}, model)
+        with self.assertRaises(ValueError):
+            conformer_rnnt_model_from_config({k: v for k, v in model.items() if k != "segment_attention"})
+        standalone = conformer_rnnt_model_from_config(cfg)
+        with tempfile.TemporaryDirectory() as directory:
+            stats = Path(directory) / "stats.json"
+            stats.write_text(json.dumps(dict(mean=[0.0] * 80, invstddev=[1.0] * 80)))
+            cfg["paths"].update(global_stats_path=str(stats), dataset_path=directory)
+            module = LibriSpeechRNNTModule.from_config(cfg)
+        enc = module.model.transcriber
+        self.assertEqual(standalone.transcriber.placement_definition, enc.placement_definition)
+        self.assertEqual(enc.placement_definition["compression_stages"], [])
+        self.assertFalse(enc.compression.has_gate)
+        self.assertEqual(len(enc.compression.stages), 0)
+        layers = [layer.self_attn for b in enc.conformer_blocks for layer in b.conformer_layers]
+        self.assertEqual([a.segment_size for a in layers], [4] * 10)
+        ck = {}
+        module.on_save_checkpoint(ck)
+        module.on_load_checkpoint(ck)
+        wrong = dict(ck["offline_native_definition"], segment_attention={"method": "fixed", "segment_size": 3})
+        with self.assertRaises(ValueError):
+            module.on_load_checkpoint(dict(ck, offline_native_definition=wrong))
+
+        batch = Batch(
+            torch.randn(2, 65, 80), torch.tensor([65, 46], dtype=torch.int32),
+            torch.tensor([[1, 3, 5], [6, 2, 69]], dtype=torch.int32),
+            torch.tensor([3, 2], dtype=torch.int32),
+        )
+        with patch.object(module, "log"):
+            module._step(batch, 0, "train").backward()
+        self.assertEqual(enc.compression.last_lengths["output"], [17, 12])
+        self.assertEqual([a.last_segment_counts.tolist() for a in layers], [[5, 3]] * 10)
+        for attn in layers:
+            grad = attn.in_proj_weight.grad
+            self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
+
+        module.eval()
+        counts, lengths = Counter(), []
+        observe(module, counts, lengths)
+        with torch.no_grad():
+            y, n = enc(torch.randn(1, 3001, 80), torch.tensor([3001]))
+        self.assertEqual(y.shape, (1, 751, 256))
+        self.assertEqual(n.item(), 751)
+        self.assertEqual(lengths, [751] * 10)
+        segments = [a.last_segment_counts.item() for a in layers]
+        self.assertEqual(segments, [188] * 10)
+        row = dict(layer_frames=lengths, output_steps=n.item(), attention_segments=segments)
+        trace = observed_trace(model, 3001, row)
+        self.assertEqual(trace, projected_trace(model, 3001, []))
+        macs = encoder_macs(model, trace)
+        self.assertEqual(macs, {k: counts[k] for k in macs})
+        self.assertEqual(macs["detector_dots"], 0)
+        self.assertEqual(macs["fusion_mlp"], 0)
+        self.assertEqual(sum(macs.values()), 5_210_694_912)
+        # Calibrated on all of test-clean with the fixed-four Gate7 step 5560.
+        self.assertLess(abs(sum(macs.values()) / 5_209_576_320 - 1), 0.001)
 
     def check_recipe(self, recipe):
         import sys

@@ -35,6 +35,8 @@ class StagedConformerEncoder(torch.nn.Module):
         self.compression = CompressionSchedule(
             compression_stages, num_layers, input_dim, dim,
             execution_backend=compression_execution_backend,
+            # A stride-only control can pool attention without selecting frame centers.
+            allow_empty=segment_attention is not None,
         )
         self.block_ends = [
             stage["after_layer"] for stage in self.compression.definitions if stage["after_layer"] > 0
