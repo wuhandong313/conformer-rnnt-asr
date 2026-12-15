@@ -44,6 +44,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
     from conformer_rnnt.compression.coverage_gate import CoverageGate
+    from conformer_rnnt.compression.projected_gate import ProjectedGate7
 
     def conformer_hook(weight_entries):
         def count(module, inputs):
@@ -75,6 +76,9 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         return count
 
     def compression_hook(module, inputs, output):
+        if isinstance(module, ProjectedGate7):
+            counts["fusion_weighted_sum"] += int(inputs[1].item()) * inputs[0].shape[-1]
+            return
         if isinstance(module, CoverageGate):
             n = int(inputs[1].item())
             if n > 1:
@@ -127,7 +131,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             layer.register_forward_pre_hook(conformer_hook(weights))
         elif hasattr(layer, "last_segment_counts"):
             layer.register_forward_hook(segment_hook)
-        elif isinstance(layer, (NaturalPeakCompression, CoverageGate)):
+        elif isinstance(layer, (NaturalPeakCompression, CoverageGate, ProjectedGate7)):
             layer.register_forward_hook(compression_hook)
     for module in (encoder.input_linear, encoder.output_linear):
         module.register_forward_hook(linear_hook("projections"))
@@ -137,7 +141,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     schedule = encoder.compression
     for stage, definition in zip(getattr(schedule, "stages", ()),
                                  getattr(schedule, "definitions", ()), strict=True):
-        mixer = stage.mixer
+        mixer = getattr(stage, "mixer", None)
         if getattr(mixer, "routing", "shared") == "extrema_type":
             summary = None
             if extrema_weights is not None:

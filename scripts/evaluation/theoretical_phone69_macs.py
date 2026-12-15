@@ -55,6 +55,13 @@ def stages(model):
         site = item['after_layer']
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
+        if item['mixer']['type'] == 'dual_head_gate7':
+            if (site != 0 or item.get('placement') != 'after_projection'
+                    or item.get('window_size') != 7 or item['detector'] != {'type': 'all_frames'}
+                    or model['time_reduction_stride'] != 1):
+                raise ValueError('Unexpected projected Gate7 layout')
+            result[site] = item
+            continue
         if item['detector']['type'] not in (
                 'cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema', 'cosine_diff_threshold'):
             raise ValueError('Unsupported detector')
@@ -102,7 +109,7 @@ def frame_trace(model, raw, retained):
             trace.append(dict(after_layer=site, input_frames=current, output_frames=output))
             current = output
         if site == 0:
-            projected = current
+            projected = raw if schedule.get(0, {}).get('placement') == 'after_projection' else current
             stride = model['time_reduction_stride']
             current = (current + stride - 1) // stride
         if site < layers(model):
@@ -181,7 +188,7 @@ def calibrate(model, raw_lengths, rows):
             site, n, k = stage['after_layer'], stage['input_frames'], stage['output_frames']
             inputs[site] += n
             outputs[site] += k
-            if schedule[site]['mixer']['type'] == 'coverage_gate':
+            if schedule[site]['mixer']['type'] in ('coverage_gate', 'dual_head_gate7'):
                 candidates[site] += stage['candidates']
             ratios[site].append(k / n)
     return [dict(after_layer=site, input_frames=inputs[site], output_frames=outputs[site],
@@ -196,10 +203,15 @@ def projected_trace(model, raw, rates, attention_rates=None):
     candidate_rates = {r['after_layer']: Fraction(r['candidates'], r['input_frames'])
                        for r in rates if 'candidates' in r}
     rates = {r['after_layer']: Fraction(r['output_frames'], r['input_frames']) for r in rates}
-    if set(rates) != set(stages(model)) or any(not 0 < r <= 1 for r in rates.values()):
+    schedule = stages(model)
+    if set(rates) != set(schedule) or any(not 0 < r <= 1 for r in rates.values()):
         raise ValueError('Missing or invalid stage retention')
 
     def retain(site, current):
+        mixer = schedule[site]['mixer']
+        if mixer['type'] == 'dual_head_gate7':
+            # Deterministic quota for this length, independent of corpus rounding.
+            return max(1, int(current * mixer['keep_fraction'] + 0.5))
         value = current * rates[site]
         # Nearest integer, ties up. Use integer arithmetic for reproducibility.
         rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
@@ -241,6 +253,12 @@ def encoder_macs(model, trace):
     schedule = stages(model)
     for stage in trace['stages']:
         site, n, k = stage['after_layer'], stage['input_frames'], stage['output_frames']
+        mixer = schedule[site]['mixer']
+        if mixer['type'] == 'dual_head_gate7':
+            h, head = mixer['hidden_dim'], mixer['head_dim']
+            out['fusion_mlp'] += n * (7 * d * h + 2 * (h * head + head))
+            out['fusion_weighted_sum'] += n * d
+            continue
         if n <= 1:  # Actual compressor bypasses the detector and mixer.
             continue
         width = model['input_dim'] if site == 0 else d

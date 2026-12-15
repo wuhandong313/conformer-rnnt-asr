@@ -1,6 +1,7 @@
 """Explicit offline compression stages, including Mel-input compression.
 
-Layer 0 means the model's preprocessed Mel input, before projection/stacking.
+Layer 0 defaults to preprocessed Mel. The explicit after_projection location
+operates on projected Mel frames before the first Conformer layer.
 Positive layer numbers refer to the global Conformer layer numbering.
 """
 
@@ -12,6 +13,7 @@ import torch
 from conformer_rnnt.compression.detectors import build_detector
 from conformer_rnnt.compression.coverage_gate import CoverageGate
 from conformer_rnnt.compression.natural import NaturalPeakCompression
+from conformer_rnnt.compression.projected_gate import ProjectedGate7
 
 
 def normalize_compression_stages(
@@ -31,7 +33,7 @@ def normalize_compression_stages(
     normalized = []
     previous = -1
     for stage in stages:
-        if not isinstance(stage, dict) or set(stage) - allowed:
+        if not isinstance(stage, dict) or set(stage) - allowed - {"placement"}:
             raise ValueError("Unknown compression stage options; rate/context controls are unsupported")
         layer = stage.get("after_layer")
         if type(layer) is not int or not 0 <= layer < num_layers:
@@ -39,6 +41,19 @@ def normalize_compression_stages(
         if layer <= previous:
             raise ValueError("Compression stages must have unique, increasing after_layer values")
         previous = layer
+        if "placement" in stage:
+            mixer = stage.get("mixer")
+            if (set(stage) != {"after_layer", "placement", "detector", "window_size", "mixer"}
+                    or layer != 0 or stage["placement"] != "after_projection"
+                    or stage["detector"] != {"type": "all_frames"} or stage["window_size"] != 7
+                    or not isinstance(mixer, dict) or mixer.get("type") != "dual_head_gate7"
+                    or set(mixer) != {"type", "hidden_dim", "head_dim", "keep_fraction"}
+                    or any(type(mixer[k]) is not int or mixer[k] < 1 for k in ("hidden_dim", "head_dim"))
+                    or type(mixer["keep_fraction"]) not in (int, float)
+                    or not 0 < mixer["keep_fraction"] <= 1):
+                raise ValueError("Projected Gate7 requires all frames, two heads and a valid output fraction")
+            normalized.append(deepcopy(stage))
+            continue
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
         if isinstance(detector, dict) and detector.get("type") == "cosine_diff_threshold":
             build_detector(detector)  # Validate and preserve the calibrated thresholds in checkpoints.
@@ -151,6 +166,13 @@ class CompressionSchedule(torch.nn.Module):
         self.definitions = []
         modules = []
         for stage in normalize_compression_stages(stages, num_layers, allow_empty=allow_empty):
+            if stage.get("placement") == "after_projection":
+                mixer = stage["mixer"]
+                self.definitions.append({**stage, "feature_dim": hidden_dim, "input_domain": "projected_mel"})
+                modules.append(ProjectedGate7(
+                    hidden_dim, mixer["hidden_dim"], mixer["head_dim"], mixer["keep_fraction"],
+                ))
+                continue
             dim = input_dim if stage["after_layer"] == 0 else hidden_dim
             self.definitions.append({
                 **stage, "feature_dim": dim,
@@ -167,7 +189,8 @@ class CompressionSchedule(torch.nn.Module):
                 execution_backend=execution_backend,
             ))
         self.stages = torch.nn.ModuleList(modules)
-        self.has_gate = any(isinstance(stage, CoverageGate) for stage in modules)
+        self.has_gate = any(isinstance(stage, (CoverageGate, ProjectedGate7)) for stage in modules)
+        self.after_projection = any(isinstance(stage, ProjectedGate7) for stage in modules)
         self._index = {stage["after_layer"]: i for i, stage in enumerate(self.definitions)}
         self.last_lengths = None
         # Opt-in index traces are observations, never an input to the selector.
@@ -197,7 +220,7 @@ class CompressionSchedule(torch.nn.Module):
             "candidates": list(module.last_candidate_lengths),
             "output": list(module.last_lengths["output"]),
         })
-        if isinstance(module, CoverageGate):
+        if isinstance(module, (CoverageGate, ProjectedGate7)):
             self.last_lengths["stages"][-1]["protected"] = list(module.last_anchor_lengths)
         if self.record_indices:
             self.last_indices.append({"after_layer": layer, **module.last_indices})
