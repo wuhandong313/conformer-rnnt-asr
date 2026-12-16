@@ -12,6 +12,7 @@ import torch
 import yaml
 
 from common import Batch
+from conformer_rnnt.compression.coverage_gate import CoverageGate, coverage_anchors
 from conformer_rnnt.compression.projected_gate import ProjectedGate7, pool_by_center
 from conformer_rnnt.compression.stages import normalize_compression_stages
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
@@ -24,9 +25,103 @@ from theoretical_phone69_macs import calibrate, encoder_macs, observed_trace, pr
 
 RECIPE = ROOT / "configs/server_phone69_460h_projected_gate7_h64_keep25_s42_e50.yaml"
 L1_RECIPE = ROOT / "configs/server_phone69_460h_l1_dual_gate7_h64_keep25_s42_e50.yaml"
+CANDIDATE_RECIPE = ROOT / "configs/server_phone69_460h_projected_gate7_h64_candidate75_s42_converge.yaml"
 
 
 class ProjectedGateTests(unittest.TestCase):
+    def test_dual_head_uses_the_legacy_candidate_budget_and_all_frame_pooling(self):
+        torch.manual_seed(42)
+        gate = ProjectedGate7(8, 64, 16, candidate_fraction=.75).eval()
+        legacy = CoverageGate(8, .75).eval()
+        gate.record_indices = legacy.record_indices = True
+        lengths = torch.tensor([101, 52, 30, 2, 1, 0], dtype=torch.int32)
+        x = torch.randn(6, 101, 8)
+        x[2].fill_(1.)  # A flat distance curve falls back to frame zero.
+        valid = torch.arange(101)[None, :] < lengths[:, None]
+        x[~valid] = 1e5
+        _, expected = legacy(x, lengths)
+        y, k = gate(x, lengths)
+        self.assertEqual(gate.last_indices["centres"], legacy.last_indices["centres"])
+        self.assertEqual(gate.last_anchor_lengths, legacy.last_anchor_lengths)
+        self.assertEqual(k.tolist(), expected.tolist())
+        self.assertEqual(k[2:].tolist(), [1, 1, 1, 0])
+        self.assertLess(k[0], int(101 * .75))
+        for b, n in enumerate(lengths.tolist()):
+            c = gate.last_indices["centres"][b]
+            chosen = gate.last_indices["retained"][b]
+            required = {c[i] for i in coverage_anchors(c, n)}
+            self.assertTrue(required <= set(chosen) <= set(c))
+            self.assertEqual(len(chosen), max(len(required), int(len(c) * .75 + .5)))
+            self.assertEqual(y[b, k[b]:].count_nonzero(), 0)
+            if not n:
+                continue
+            frames = x[b, :n]
+            padded = torch.nn.functional.pad(frames, (0, 0, 3, 3))
+            hidden = gate.shared(torch.stack([padded[i:i + 7].flatten() for i in range(n)]))
+            scores = gate.score_head(hidden).flatten()
+            optional = sorted(set(c) - required, key=lambda i: (-scores[i].item(), i))
+            self.assertEqual(chosen, sorted(required.union(optional[:len(chosen) - len(required)])))
+            logits = gate.weight_head(hidden).flatten()
+            group = (torch.arange(n)[:, None] - torch.tensor(chosen)).abs().argmin(dim=1)
+            for j in range(len(chosen)):
+                local = group == j
+                torch.testing.assert_close(y[b, j], logits[local].softmax(0) @ frames[local])
+        self.assertEqual(gate(x[:, :0], lengths * 0)[0].shape, (6, 0, 8))
+        gate.train()
+        x.requires_grad_()
+        result, sampled = gate(x, lengths)
+        self.assertTrue(torch.equal(sampled, k))
+        for c, retained, n in zip(gate.last_indices["centres"], gate.last_indices["retained"], lengths.tolist()):
+            self.assertTrue({c[i] for i in coverage_anchors(c, n)} <= set(retained) <= set(c))
+        (result.sum() + gate.policy_log_prob.sum()).backward()
+        self.assertTrue(torch.isfinite(x.grad).all())
+        self.assertEqual(x.grad[~valid].count_nonzero(), 0)
+        for head in (gate.score_head, gate.weight_head):
+            self.assertGreater(head[-1].weight.grad.norm().item(), 0.)
+
+    def test_candidate_gate_recipe_and_accounting(self):
+        cfg = yaml.safe_load(CANDIDATE_RECIPE.read_text())
+        model = cfg["model"]
+        stage = model["compression"]["stages"][0]
+        self.assertEqual(stage["detector"], {"type": "cosine_diff"})
+        self.assertEqual(stage["mixer"]["candidate_fraction"], .75)
+        self.assertNotIn("keep_fraction", stage["mixer"])
+        self.assertNotIn("segment_attention", model)
+        for change in ({"detector": {"type": "all_frames"}},
+                       {"mixer": dict(stage["mixer"], keep_fraction=.75)},
+                       {"mixer": dict(stage["mixer"], candidate_fraction=0)}):
+            with self.assertRaises(ValueError):
+                normalize_compression_stages([{**stage, **change}], 10)
+        torch.manual_seed(42)
+        with tempfile.TemporaryDirectory() as tmp:
+            stats = Path(tmp) / "stats.json"
+            stats.write_text(json.dumps(dict(mean=[0.] * 80, invstddev=[1.] * 80)))
+            cfg["paths"].update(global_stats_path=str(stats), exp_dir=tmp, dataset_path=tmp)
+            module = LibriSpeechRNNTModule.from_config(cfg).eval()
+        encoder = module.model.transcriber
+        self.assertTrue(encoder.compression.after_projection)
+        self.assertEqual(encoder.block_sizes, [10])
+        gate = encoder.compression.stages[0]
+        self.assertEqual(sum(p.numel() for p in gate.parameters()), 59522)
+        self.assertIsNone(gate.keep_fraction)
+        self.assertEqual(gate.candidate_fraction, .75)
+        counts, lengths = Counter(), []
+        observe(module, counts, lengths)
+        with torch.no_grad():
+            _, k = encoder(torch.randn(1, 101, 80), torch.tensor([101], dtype=torch.int32))
+        c = gate.last_candidate_lengths[0]
+        self.assertEqual(lengths, [k.item()] * 10)
+        self.assertEqual(counts["fusion_mlp"], 101 * 896 * 64 + (101 + c) * (64 * 16 + 16))
+        self.assertEqual(counts["detector_dots"], 100 * 128)
+        row = dict(layer_frames=lengths, output_steps=k.item(), candidate_counts={"0": c})
+        trace = observed_trace(model, 101, row)
+        for key, value in encoder_macs(model, trace).items():
+            self.assertEqual(counts[key], value, key)
+        rates = calibrate(model, [101], [row])
+        projected = projected_trace(model, 3001, rates)
+        self.assertEqual(projected["output_frames"], int(3001 * k.item() / 101 + .5))
+        self.assertEqual(projected["stages"][0]["candidates"], int(3001 * c / 101 + .5))
+
     def test_adaptive_midpoints_and_local_softmax(self):
         # Ties go left. Isolating two adjacent centers leaves a one-frame group.
         x = torch.arange(20.).view(2, 10, 1).requires_grad_()

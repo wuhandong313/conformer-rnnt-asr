@@ -77,7 +77,10 @@ def observe(model, counts, lengths, *, extrema_weights=None):
 
     def compression_hook(module, inputs, output):
         if isinstance(module, ProjectedGate7):
-            counts["fusion_weighted_sum"] += int(inputs[1].item()) * inputs[0].shape[-1]
+            n, d = int(inputs[1].item()), inputs[0].shape[-1]
+            if module.candidate_fraction is not None:
+                counts["detector_dots"] += max(0, n - 1) * d
+            counts["fusion_weighted_sum"] += n * d
             return
         if isinstance(module, CoverageGate):
             n = int(inputs[1].item())

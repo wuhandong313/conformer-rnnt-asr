@@ -59,8 +59,13 @@ def stages(model):
             projected = (site == 0 and item.get('placement') == 'after_projection'
                          and model['time_reduction_stride'] == 1)
             interior = 0 < site < layers(model) and 'placement' not in item
+            mixer = item['mixer']
+            all_frames = (item['detector'] == {'type': 'all_frames'} and 'keep_fraction' in mixer
+                          and 'candidate_fraction' not in mixer)
+            extrema = (item['detector'] == {'type': 'cosine_diff'} and 'candidate_fraction' in mixer
+                       and 'keep_fraction' not in mixer)
             if (type(site) is not int or not (projected or interior)
-                    or item.get('window_size') != 7 or item['detector'] != {'type': 'all_frames'}):
+                    or item.get('window_size') != 7 or not (all_frames or extrema)):
                 raise ValueError('Unexpected dual-head Gate7 layout')
             result[site] = item
             continue
@@ -211,7 +216,7 @@ def projected_trace(model, raw, rates, attention_rates=None):
 
     def retain(site, current):
         mixer = schedule[site]['mixer']
-        if mixer['type'] == 'dual_head_gate7':
+        if mixer['type'] == 'dual_head_gate7' and 'keep_fraction' in mixer:
             # Deterministic quota for this length, independent of corpus rounding.
             return max(1, int(current * mixer['keep_fraction'] + 0.5))
         value = current * rates[site]
@@ -258,7 +263,12 @@ def encoder_macs(model, trace):
         mixer = schedule[site]['mixer']
         if mixer['type'] == 'dual_head_gate7':
             h, head = mixer['hidden_dim'], mixer['head_dim']
-            out['fusion_mlp'] += n * (7 * d * h + 2 * (h * head + head))
+            scored = n
+            if 'candidate_fraction' in mixer:
+                scored = stage['candidates']
+                out['detector_dots'] += (n - 1) * d
+            # Shared trunk and weight head see all frames. The score head sees eligible centers.
+            out['fusion_mlp'] += n * 7 * d * h + (n + scored) * (h * head + head)
             out['fusion_weighted_sum'] += n * d
             continue
         if n <= 1:  # Actual compressor bypasses the detector and mixer.

@@ -30,6 +30,33 @@ def coverage_anchors(centers: List[int], length: int) -> List[int]:
     return anchors
 
 
+@torch.no_grad()
+def coverage_plan(distances: Tensor, lengths: Tensor, sizes: List[int], fraction: float):
+    """Find extrema and budget their centers, always retaining the coverage anchors."""
+    if max(sizes, default=0):
+        mask = frame_mask_from_cosine_distances(distances, lengths).cpu().numpy()
+        candidates = [np.flatnonzero(row).tolist() for row in mask]
+    else:
+        candidates = [[] for _ in sizes]
+    anchors = [coverage_anchors(c, n) for c, n in zip(candidates, sizes)]
+    outputs = [max(len(a), int(len(c) * fraction + 0.5)) for c, a in zip(candidates, anchors)]
+    return candidates, anchors, outputs
+
+
+def pack_candidates(candidates, anchors, device):
+    """Pack frame indices with masks for actual candidates and mandatory centers."""
+    counts = [len(c) for c in candidates]
+    width = max(counts, default=0)
+    idx = np.zeros((len(candidates), width), dtype=np.int64)
+    fixed = np.zeros_like(idx, dtype=bool)
+    for row, (c, a) in enumerate(zip(candidates, anchors)):
+        idx[row, :len(c)] = c
+        fixed[row, a] = True
+    rank = torch.arange(width, device=device)[None, :]
+    existing = rank < torch.tensor(counts, device=device)[:, None]
+    return torch.as_tensor(idx, device=device), existing, torch.as_tensor(fixed, device=device)
+
+
 def choose_centers(scores: Tensor, optional: Tensor, draws: Tensor, training: bool):
     """Sample an ordered Plackett-Luce prefix or take stable top-k at inference."""
     logits = F.logsigmoid(scores.float())
@@ -88,20 +115,10 @@ class CoverageGate(nn.Module):
         self.last_indices = None
         device = frames.device
         distances = adjacent_cosine_distances(frames)
-        with torch.no_grad():
-            if time:
-                mask = frame_mask_from_cosine_distances(distances.detach(), lengths).cpu().numpy()
-                candidates = [np.flatnonzero(row).tolist() for row in mask]
-            else:
-                candidates = [[] for _ in sizes]
-            anchors = [coverage_anchors(c, n) for c, n in zip(candidates, sizes)]
-            counts = [len(c) for c in candidates]
-            protected = [len(a) for a in anchors]
-            outputs = [max(a, int(k * self.candidate_fraction + 0.5))
-                       for k, a in zip(counts, protected)]
-            self.last_candidate_lengths = counts
-            self.last_anchor_lengths = protected
-            self.last_lengths = dict(input=sizes, output=outputs)
+        candidates, anchors, outputs = coverage_plan(distances, lengths, sizes, self.candidate_fraction)
+        self.last_candidate_lengths = [len(c) for c in candidates]
+        self.last_anchor_lengths = [len(a) for a in anchors]
+        self.last_lengths = dict(input=sizes, output=outputs)
         if max(sizes, default=0) <= 1:
             if self.record_indices:
                 self.last_indices = dict(centres=candidates, retained=candidates)
@@ -111,16 +128,9 @@ class CoverageGate(nn.Module):
         with torch.no_grad():
             # One host pass over ragged center lists. All neural operations
             # below are batched, including the six original distance features.
-            m = max(counts)
-            idx = np.zeros((batch, m), dtype=np.int64)
-            fixed = np.zeros((batch, m), dtype=bool)
-            for row, (c, a) in enumerate(zip(candidates, anchors)):
-                idx[row, :len(c)] = c
-                fixed[row, a] = True
-            centers = torch.as_tensor(idx, device=device)
-            required = torch.as_tensor(fixed, device=device)
+            centers, existing, required = pack_candidates(candidates, anchors, device)
+            m = centers.size(1)
             rank = torch.arange(m, device=device)[None, :]
-            existing = rank < torch.tensor(counts, device=device)[:, None]
             kept = torch.tensor(outputs, device=device)
             extra = kept - required.sum(1)
             n = lengths.to(device=device, dtype=torch.long)

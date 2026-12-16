@@ -48,14 +48,19 @@ def normalize_compression_stages(
                 if stage.get("placement") != "after_projection":
                     raise ValueError("Layer 0 dual-head Gate7 requires placement: after_projection")
                 keys.add("placement")
-            if (set(stage) != keys
-                    or stage["detector"] != {"type": "all_frames"} or stage["window_size"] != 7
+            if stage.get("detector") == {"type": "cosine_diff"}:
+                fraction_key = "candidate_fraction"
+            elif stage.get("detector") == {"type": "all_frames"}:
+                fraction_key = "keep_fraction"
+            else:
+                raise ValueError("Dual-head Gate7 requires cosine_diff or all_frames")
+            if (set(stage) != keys or stage["window_size"] != 7
                     or not isinstance(mixer, dict) or mixer.get("type") != "dual_head_gate7"
-                    or set(mixer) != {"type", "hidden_dim", "head_dim", "keep_fraction"}
+                    or set(mixer) != {"type", "hidden_dim", "head_dim", fraction_key}
                     or any(type(mixer[k]) is not int or mixer[k] < 1 for k in ("hidden_dim", "head_dim"))
-                    or type(mixer["keep_fraction"]) not in (int, float)
-                    or not 0 < mixer["keep_fraction"] <= 1):
-                raise ValueError("Dual-head Gate7 requires all frames, two heads and a valid output fraction")
+                    or type(mixer[fraction_key]) not in (int, float)
+                    or not 0 < mixer[fraction_key] <= 1):
+                raise ValueError(f"Dual-head Gate7 requires two heads and a valid {fraction_key}")
             normalized.append(deepcopy(stage))
             continue
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
@@ -175,7 +180,8 @@ class CompressionSchedule(torch.nn.Module):
                 domain = "projected_mel" if stage["after_layer"] == 0 else "encoder"
                 self.definitions.append({**stage, "feature_dim": hidden_dim, "input_domain": domain})
                 modules.append(ProjectedGate7(
-                    hidden_dim, mixer["hidden_dim"], mixer["head_dim"], mixer["keep_fraction"],
+                    hidden_dim, mixer["hidden_dim"], mixer["head_dim"],
+                    keep_fraction=mixer.get("keep_fraction"), candidate_fraction=mixer.get("candidate_fraction"),
                 ))
                 continue
             dim = input_dim if stage["after_layer"] == 0 else hidden_dim
