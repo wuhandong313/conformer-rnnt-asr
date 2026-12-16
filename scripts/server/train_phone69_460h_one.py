@@ -4,6 +4,7 @@
 import glob
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -16,7 +17,7 @@ sys.path.insert(0, str(REPO))
 import torch
 import yaml
 from pytorch_lightning import seed_everything
-from pytorch_lightning.callbacks import Callback, ModelCheckpoint
+from pytorch_lightning.callbacks import Callback, EarlyStopping, ModelCheckpoint
 
 import train as train_entry
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
@@ -62,13 +63,15 @@ def main(config_path):
     else:
         print("Starting from scratch", flush=True)
 
+    stopping = next((c for c in trainer.callbacks if isinstance(c, EarlyStopping)), None)
     state_path = Path(exp_dir) / 'run.json'
     state = {
         'status': 'training', 'config': config_path,
         'config_sha256': hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
         'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         'pid': os.getpid(), 'started_at': datetime.now(timezone.utc).isoformat(),
-        'epochs': config['training']['epochs'], 'early_stopping': False,
+        'epochs': config['training']['epochs'], 'early_stopping': stopping is not None,
+        **({'early_stopping_config': config['training']['early_stopping']} if stopping else {}),
         'max_token_limit': config['data']['max_token_limit'],
         'train_subset': config['data']['train_subset'],
         'val_subset': config['data']['val_subset'], 'test_subset': config['data']['test_subset'],
@@ -95,6 +98,19 @@ def main(config_path):
     class ProgressState(Callback):
         def on_train_epoch_start(self, trainer, pl_module):
             save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step)
+
+        def on_validation_end(self, trainer, pl_module):
+            if stopping is None or trainer.sanity_checking:
+                return
+            loss = float(trainer.callback_metrics[stopping.monitor])
+            if not math.isfinite(loss):
+                raise RuntimeError(f"Non-finite validation loss at step {trainer.global_step}")
+            save_status(
+                global_step=trainer.global_step,
+                validation_loss=loss,
+                early_stopping_wait=stopping.wait_count,
+                early_stopping_best=float(stopping.best_score),
+            )
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if trainer.global_step % 100 == 0:
@@ -142,7 +158,9 @@ def main(config_path):
     with open(temporary_path, "w") as stream:
         stream.write(best_path + "\n")
     os.replace(temporary_path, marker_path)
-    save_status(status='trained', best_checkpoint=best_path, global_step=trainer.global_step)
+    save_status(status='trained', best_checkpoint=best_path, global_step=trainer.global_step,
+                best_validation_loss=float(validation_checkpoints[0].best_model_score),
+                stopped_early=bool(stopping and trainer.should_stop))
     print("BEST_CKPT: {}".format(best_path), flush=True)
 
 

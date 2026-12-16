@@ -48,4 +48,8 @@ class Phone69EpochCheckpoint(Callback):
             self._save(trainer, pl_module)
 
     def on_train_epoch_end(self, trainer, pl_module):
+        # A validation check can stop training partway through an epoch.
+        # Such a checkpoint cannot be used to resume with a new batch budget.
+        if not trainer.is_last_batch:
+            return
         self._save(trainer, pl_module, completed_epoch=True)
