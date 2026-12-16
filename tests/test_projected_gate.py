@@ -1,4 +1,4 @@
-"""Regression coverage for all-frame Gate7 after the Mel projection."""
+"""Regression coverage for all-frame Gate7 before and after Conformer layer one."""
 
 from collections import Counter
 import json
@@ -23,6 +23,7 @@ from measure_phone69_460h_compute import observe
 from theoretical_phone69_macs import calibrate, encoder_macs, observed_trace, projected_trace
 
 RECIPE = ROOT / "configs/server_phone69_460h_projected_gate7_h64_keep25_s42_e50.yaml"
+L1_RECIPE = ROOT / "configs/server_phone69_460h_l1_dual_gate7_h64_keep25_s42_e50.yaml"
 
 
 class ProjectedGateTests(unittest.TestCase):
@@ -81,8 +82,25 @@ class ProjectedGateTests(unittest.TestCase):
         self.assertEqual(x.grad[~valid].count_nonzero(), 0)
 
     def test_projection_before_gate_rnnt_gradients_and_accounting(self):
+        self._check_gate(RECIPE, 0, "projected_mel", [10])
+
+    def test_l1_before_gate_rnnt_gradients_and_accounting(self):
+        self._check_gate(L1_RECIPE, 1, "encoder", [1, 9])
+
+    def test_l1_recipe_only_moves_the_gate(self):
+        baseline = yaml.safe_load(RECIPE.read_text())
+        experiment = yaml.safe_load(L1_RECIPE.read_text())
+        self.assertNotEqual(baseline["paths"].pop("exp_dir"), experiment["paths"].pop("exp_dir"))
+        stage = baseline["model"]["compression"]["stages"][0]
+        self.assertEqual(stage.pop("placement"), "after_projection")
+        stage["after_layer"] = 1
+        self.assertEqual(baseline, experiment)
+        with self.assertRaises(ValueError):
+            normalize_compression_stages([{**stage, "after_layer": 0}], 10)
+
+    def _check_gate(self, recipe, site, domain, block_sizes):
         torch.manual_seed(42)
-        cfg = yaml.safe_load(RECIPE.read_text())
+        cfg = yaml.safe_load(recipe.read_text())
         self.assertIsNone(cfg["paths"]["from_checkpoint"])
         self.assertNotIn("initial_weights", cfg["paths"])
         self.assertNotIn("segment_attention", cfg["model"])
@@ -96,7 +114,8 @@ class ProjectedGateTests(unittest.TestCase):
         self.assertIsInstance(gate, ProjectedGate7)
         self.assertEqual(sum(p.numel() for p in gate.parameters()), 59522)
         self.assertTrue(module.has_gate)
-        self.assertEqual(encoder.block_sizes, [10])
+        self.assertEqual(encoder.compression.after_projection, site == 0)
+        self.assertEqual(encoder.block_sizes, block_sizes)
         standalone = conformer_rnnt_model_from_config(cfg)
         standalone.load_state_dict(module.model.state_dict(), strict=True)
         self.assertEqual(encoder.placement_definition, standalone.transcriber.placement_definition)
@@ -105,6 +124,11 @@ class ProjectedGateTests(unittest.TestCase):
                       torch.tensor([3, 2], dtype=torch.int32))
         with patch.object(module, "log"):
             module._step(batch, 0, "train").backward()
+        observed = encoder.compression.last_lengths
+        self.assertEqual(observed["encoder_input"], [101, 79] if site else [25, 20])
+        self.assertEqual(observed["stages"][0]["after_layer"], site)
+        self.assertEqual(observed["stages"][0]["candidates"], [101, 79])
+        self.assertEqual(observed["output"], [25, 20])
         for layer in (encoder.input_linear, gate.shared[0], gate.weight_head[-1], gate.score_head[-1]):
             self.assertTrue(torch.isfinite(layer.weight.grad).all())
             self.assertGreater(layer.weight.grad.norm().item(), 0.)
@@ -112,16 +136,16 @@ class ProjectedGateTests(unittest.TestCase):
         module.on_save_checkpoint(ckpt)
         module.on_load_checkpoint(ckpt)
         stage = ckpt["offline_native_definition"]["compression_stages"][0]
-        self.assertEqual((stage["input_domain"], stage["feature_dim"]), ("projected_mel", 128))
+        self.assertEqual((stage["input_domain"], stage["feature_dim"]), (domain, 128))
         counts, lengths = Counter(), []
         module.eval()
         observe(module, counts, lengths)
         with torch.no_grad():
             _, k = encoder(batch.features[:1], batch.feature_lengths[:1])
-        self.assertEqual(lengths, [25] * 10)
+        self.assertEqual(lengths, [101] * site + [25] * (10 - site))
         self.assertEqual(k.tolist(), [25])
         model = cfg["model"]
-        row = dict(layer_frames=lengths, output_steps=25, candidate_counts={"0": 101})
+        row = dict(layer_frames=lengths, output_steps=25, candidate_counts={str(site): 101})
         trace = observed_trace(model, 101, row)
         self.assertEqual(trace["projected_frames"], 101)
         self.assertEqual(counts["fusion_mlp"], 101 * 59424)
@@ -130,7 +154,8 @@ class ProjectedGateTests(unittest.TestCase):
         for key, value in encoder_macs(model, trace).items():
             self.assertEqual(counts[key], value, key)
         rates = calibrate(model, [101], [row])
-        self.assertEqual(projected_trace(model, 3001, rates)["layer_frames"], [750] * 10)
+        self.assertEqual(projected_trace(model, 3001, rates)["layer_frames"],
+                         [3001] * site + [750] * (10 - site))
 
     def test_invalid_layout_and_options(self):
         cfg = yaml.safe_load(RECIPE.read_text())

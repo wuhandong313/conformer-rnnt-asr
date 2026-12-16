@@ -56,10 +56,12 @@ def stages(model):
         if site in result or not 0 <= site <= layers(model):
             raise ValueError('Invalid compression placement')
         if item['mixer']['type'] == 'dual_head_gate7':
-            if (site != 0 or item.get('placement') != 'after_projection'
-                    or item.get('window_size') != 7 or item['detector'] != {'type': 'all_frames'}
-                    or model['time_reduction_stride'] != 1):
-                raise ValueError('Unexpected projected Gate7 layout')
+            projected = (site == 0 and item.get('placement') == 'after_projection'
+                         and model['time_reduction_stride'] == 1)
+            interior = 0 < site < layers(model) and 'placement' not in item
+            if (type(site) is not int or not (projected or interior)
+                    or item.get('window_size') != 7 or item['detector'] != {'type': 'all_frames'}):
+                raise ValueError('Unexpected dual-head Gate7 layout')
             result[site] = item
             continue
         if item['detector']['type'] not in (

@@ -1,4 +1,4 @@
-"""All-frame Gate7 pooling immediately after the Mel projection, before layer one."""
+"""All-frame Gate7 pooling on projected Mel frames or Conformer layer outputs."""
 
 from typing import Optional
 

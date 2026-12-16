@@ -41,17 +41,21 @@ def normalize_compression_stages(
         if layer <= previous:
             raise ValueError("Compression stages must have unique, increasing after_layer values")
         previous = layer
-        if "placement" in stage:
-            mixer = stage.get("mixer")
-            if (set(stage) != {"after_layer", "placement", "detector", "window_size", "mixer"}
-                    or layer != 0 or stage["placement"] != "after_projection"
+        mixer = stage.get("mixer")
+        if "placement" in stage or (isinstance(mixer, dict) and mixer.get("type") == "dual_head_gate7"):
+            keys = {"after_layer", "detector", "window_size", "mixer"}
+            if layer == 0:
+                if stage.get("placement") != "after_projection":
+                    raise ValueError("Layer 0 dual-head Gate7 requires placement: after_projection")
+                keys.add("placement")
+            if (set(stage) != keys
                     or stage["detector"] != {"type": "all_frames"} or stage["window_size"] != 7
                     or not isinstance(mixer, dict) or mixer.get("type") != "dual_head_gate7"
                     or set(mixer) != {"type", "hidden_dim", "head_dim", "keep_fraction"}
                     or any(type(mixer[k]) is not int or mixer[k] < 1 for k in ("hidden_dim", "head_dim"))
                     or type(mixer["keep_fraction"]) not in (int, float)
                     or not 0 < mixer["keep_fraction"] <= 1):
-                raise ValueError("Projected Gate7 requires all frames, two heads and a valid output fraction")
+                raise ValueError("Dual-head Gate7 requires all frames, two heads and a valid output fraction")
             normalized.append(deepcopy(stage))
             continue
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
@@ -166,9 +170,10 @@ class CompressionSchedule(torch.nn.Module):
         self.definitions = []
         modules = []
         for stage in normalize_compression_stages(stages, num_layers, allow_empty=allow_empty):
-            if stage.get("placement") == "after_projection":
+            if stage["mixer"]["type"] == "dual_head_gate7":
                 mixer = stage["mixer"]
-                self.definitions.append({**stage, "feature_dim": hidden_dim, "input_domain": "projected_mel"})
+                domain = "projected_mel" if stage["after_layer"] == 0 else "encoder"
+                self.definitions.append({**stage, "feature_dim": hidden_dim, "input_domain": domain})
                 modules.append(ProjectedGate7(
                     hidden_dim, mixer["hidden_dim"], mixer["head_dim"], mixer["keep_fraction"],
                 ))
@@ -190,7 +195,7 @@ class CompressionSchedule(torch.nn.Module):
             ))
         self.stages = torch.nn.ModuleList(modules)
         self.has_gate = any(isinstance(stage, (CoverageGate, ProjectedGate7)) for stage in modules)
-        self.after_projection = any(isinstance(stage, ProjectedGate7) for stage in modules)
+        self.after_projection = any(stage.get("placement") == "after_projection" for stage in self.definitions)
         self._index = {stage["after_layer"]: i for i, stage in enumerate(self.definitions)}
         self.last_lengths = None
         # Opt-in index traces are observations, never an input to the selector.
