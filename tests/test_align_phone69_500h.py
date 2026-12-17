@@ -2,10 +2,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.data.align_phone69_500h import SUBSET, alias, lexicon, parse_alignment, publish
+from scripts.data.align_phone69_500h import SUBSET, alias, complete_interjections, lexicon, parse_alignment, publish
 
 
 class TestMfaPhone69(unittest.TestCase):
+    def test_lengthened_interjections_only(self):
+        needed = {"ahhhh", "ahhhhh", "other"}
+        self.assertEqual(complete_interjections("", needed), "ahhhh\tAA1\nahhhhh\tAA1\n")
+        self.assertEqual(complete_interjections("ahhhh\tAA1\n", {"ahhhh"}), "ahhhh\tAA1\n")
+
     def test_mfa_word_coverage_and_stress(self):
         tiers = {
             "words": {"entries": [[0, 1, alias("can't")]]},

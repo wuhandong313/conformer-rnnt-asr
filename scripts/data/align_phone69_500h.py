@@ -82,6 +82,9 @@ def lexicon(words, resources, jobs):
                 subprocess.run(["mfa", "g2p", str(oov), str(resources / "english_us_arpa_g2p.zip"),
                                 str(tmp), "--num_pronunciations", "1", "--num_jobs", str(jobs),
                                 "--sorted", "--clean"], check=True)
+                # MFA G2P omits these two lengthened interjections. All three
+                # dictionary spellings ah, ahh, ahhh have the same AA1 phone.
+                tmp.write_text(complete_interjections(tmp.read_text(), needed))
                 tmp.replace(path)
             if not needed:
                 break
@@ -100,6 +103,13 @@ def lexicon(words, resources, jobs):
     if missing:
         raise ValueError(f"Unresolved words ({len(missing)}): {sorted(missing)[:12]}")
     return entries, counts
+
+
+def complete_interjections(text, needed):
+    generated = {line.split()[0]: line for line in text.splitlines() if line.strip()}
+    for word in {"ahhhh", "ahhhhh"} & needed:
+        generated.setdefault(word, word + "\tAA1")
+    return "".join(generated[key] + "\n" for key in sorted(generated))
 
 
 def parse_alignment(record, text):
@@ -248,7 +258,8 @@ def main():
     args.root, args.base, args.scratch = args.root.resolve(), args.base.resolve(), args.scratch.resolve()
     for folder in (args.scratch, args.base / "logs", args.base / "batches"):
         folder.mkdir(exist_ok=True, parents=True)
-    with (args.base / "prepare.lock").open("a") as lock:
+    # Use the host's scratch volume. The corpus is on NFSv3 without a reachable lock service.
+    with (args.scratch / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         prepare(args)
 
