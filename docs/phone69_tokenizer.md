@@ -54,11 +54,11 @@ data:
 
 本地独立原始标签的上述四个子集也全部通过，dev-other 的 2864 句及 test-other 的 2939 句也符合词表。但服务器 dev-other/test-other 当前缺少 chapter `-ph` 标签，不能直接用于当前读取方式。
 
-服务器 train-other-500 虽然有 `-ph.trans.txt`，内容实际是 simple IPA；本地也没有该子集的 phone69 文件。不要将其加入 phone69 训练列表。遇到这些 IPA 标签会报未知音素错误，不会自动混用。当前 460h 实验使用 clean-100 + clean-360。
+2026-10-15 核验时，服务器 train-other-500 的旧 `-ph.trans.txt` 内容为 simple IPA。该子集没有原版 Phone69 文件。不要将其加入 phone69 训练列表。遇到这些 IPA 标签会报未知音素错误，不会自动混用。当前 460h 实验使用 clean-100 + clean-360。
 
 ## 训练、评估和迁移
 
-固定 phone69 自动报告 corpus PER：全语料音素编辑错误数除以参考音素数。一个 `AH0 → AH1` 替换计一个音素错误。当前入口仅支持固定 Phone69；IPA 和 Word-BPE 配置、资源及专用代码已移除。
+固定 phone69 自动报告 corpus PER：全语料音素编辑错误数除以参考音素数。一个 `AH0 → AH1` 替换计一个音素错误。独立的 [960h 英文配置](data_preparation.md#english-transcripts-for-960h) 使用官方英文转写和 Word-BPE，按词统计 WER。两个入口的标签和 checkpoint 不能混用。
 
 Checkpoint 保存词表指纹与 token 顺序；训练恢复和评估均检查指纹。旧 74 类音素 SPM checkpoint 不能直接恢复为固定 phone69，需重新训练。新实验输出目录与旧实验分开，不覆盖旧结果。
 

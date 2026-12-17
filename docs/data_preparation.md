@@ -8,7 +8,7 @@ Keep the repository and dataset separate. The existing server recipes use these 
 /test21/librispeech/global_stats.json      Feature normalization statistics
 ```
 
-Synchronize source code with Git before running these commands. Download audio on the target machine from [OpenSLR SLR12](https://www.openslr.org/12/); do not copy another machine's audio tree. The data preparation scripts use Python's standard library and do not require the training environment.
+Synchronize source code with Git before running these commands. Download audio on the target machine from [OpenSLR SLR12](https://www.openslr.org/12/); do not copy another machine's audio tree. The archive downloader and Phone69 distributor use the Python standard library. The optional English indexer also needs SoundFile and SentencePiece.
 
 ## Download audio
 
@@ -24,7 +24,29 @@ For the full original LibriSpeech audio collection, also include `train-other-50
 
 An HTTP response containing a campus login page is not a successful dataset download. Complete the target machine's network authentication before starting a download job.
 
-## Prepare chapter labels
+## English transcripts for 960h
+
+The [word recipe](../configs/server_word_960h_offline_stride4_dim152.yaml) combines `train-clean-100`, `train-clean-360` and `train-other-500`. It reads official `<speaker>-<chapter>.trans.txt` with an empty transcript suffix, lowercases English and retains word boundaries and apostrophes. Leave the `-ph` files untouched. The [original 960h SentencePiece model](../assets/tokenizers/spm_bpe_4000_word_960h.model) comes from commit `8900724dd3b5d89903e5eeabd9fa3ab5e78c0895`. It has 4,000 pieces. The RNN-T blank ID is 4000. This recipe uses the same 16 kHz, 80-bin Mel frontend and normalization statistics as the 460h experiments.
+
+From the repository root, after downloading the seven archives, prepare English manifests with the following command.
+
+```bash
+python -m scripts.data.prepare_word --dataset-root /test21/librispeech
+```
+
+The command matches chapter IDs one-to-one, checks the expected count for each subset and reads each FLAC header for channel count, sample rate and duration. It requires the normalized reference to round-trip through the vocabulary without unknown pieces. It publishes `word_960h/<subset>.jsonl` with absolute audio paths, lowercase text, sample counts, durations and piece counts. The adjacent JSON contains counts and hashes. Regenerate these indexes if you move the corpus. The 960h recipe reads original FLACs with these checked indexes. It budgets batches from sample counts, the Mel hop, the encoder stride and the BPE lengths. Omitting `data.word_manifest_dir` selects the older chapter reader with estimated lengths.
+
+The word recipe validates on both development splits. Evaluation defaults to `test-other`. Use `--subset` to score one of `dev-clean`, `dev-other`, `test-clean` or `test-other` separately. The following command evaluates a matching Word-BPE checkpoint on the harder test split.
+
+```bash
+python eval.py configs/server_word_960h_offline_stride4_dim152.yaml \
+  --checkpoint /path/to/word.ckpt --subset test-other --metric wer \
+  --out /path/to/word_test_other.csv
+```
+
+WER counts decoded words across the corpus. Phone69 checkpoints and PER remain separate. Preparing data does not launch training.
+
+## Prepare Phone69 chapter labels
 
 The official audio archives contain English text, not the Phone69 references used in these experiments. The original `extract_ph.py` in the Emformer project distributed existing flat MFA-derived labels into chapter files; it did not generate new phonemes. Use the original labels, rather than substituting a new G2P or forced-alignment run.
 
