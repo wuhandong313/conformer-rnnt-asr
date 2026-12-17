@@ -21,7 +21,7 @@ import torchaudio
 import yaml
 
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
-from conformer_rnnt.metrics import phone_error_counts
+from conformer_rnnt.metrics import token_error_counts
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -54,14 +54,19 @@ def run_eval(
     device: torch.device,
     per_sample_file: str = "artifacts/evaluations/eval_per_sample.csv",
     max_utts: int = 0,
-    metric: str = "per",
+    metric: str = "auto",
 ) -> Dict[str, Any]:
-    """Evaluate fixed Phone69 labels; RTF is the mean of per-utterance ratios."""
-    if metric != "per" or model.tokenizer_type != "phone69":
-        raise ValueError("Evaluation requires tokenizer.type: phone69 and metric PER")
+    """Score corpus PER on Phone69 or corpus WER on decoded English words."""
+    expected = {"phone69": "per", "word_bpe": "wer"}[model.tokenizer_type]
+    if metric not in ("auto", expected):
+        raise ValueError(f"{model.tokenizer_type} requires {expected.upper()}")
+    metric = expected
+    unit = "phone" if metric == "per" else "word"
+    error_field = f"{unit}_errors"
+    ref_field = f"reference_{unit}s"
     model = model.to(device)
     model.eval()
-    total_errors = total_phones = 0
+    total_errors = total_units = 0
     total_rtf = 0.0
     per_sample = []
     with torch.no_grad():
@@ -75,30 +80,31 @@ def run_eval(
             frame_seconds = model._mel_kwargs["hop_length"] / model._mel_kwargs["sample_rate"]
             audio_seconds = batch.feature_lengths[0].item() * frame_seconds
             rtf = elapsed / audio_seconds if audio_seconds > 0 else 0.0
-            errors, phones = phone_error_counts(actual, predicted)
-            rate = errors / phones if phones else (0.0 if errors == 0 else float("inf"))
+            errors, units = token_error_counts(actual, predicted)
+            rate = errors / units if units else (0.0 if errors == 0 else float("inf"))
             total_errors += errors
-            total_phones += phones
+            total_units += units
             total_rtf += rtf
-            per_sample.append(dict(idx=idx, PER=rate, phone_errors=errors,
-                                   reference_phones=phones, RTF=rtf, ref=actual, hyp=predicted))
-            cumulative = total_errors / total_phones if total_phones else 0.0
-            logging.info("[%4d] PER: %.3f (cum: %.3f) RTF: %.4f | ref: %s | hyp: %s",
-                         idx, rate, cumulative, rtf, actual[:60], predicted[:60])
+            per_sample.append({"idx": idx, metric.upper(): rate, error_field: errors,
+                               ref_field: units, "RTF": rtf, "ref": actual, "hyp": predicted})
+            cumulative = total_errors / total_units if total_units else 0.0
+            logging.info("[%4d] %s: %.3f (cum: %.3f) RTF: %.4f | ref: %s | hyp: %s",
+                         idx, metric.upper(), rate, cumulative, rtf, actual[:60], predicted[:60])
     count = len(per_sample)
-    corpus_per = total_errors / total_phones if total_phones else (0.0 if total_errors == 0 else float("inf"))
+    corpus_rate = total_errors / total_units if total_units else (0.0 if total_errors == 0 else float("inf"))
     mean_rtf = total_rtf / count if count else 0.0
-    logging.info("Evaluation complete: %d samples; corpus PER %.4f (%d / %d)",
-                 count, corpus_per, total_errors, total_phones)
+    logging.info("Evaluation complete: %d samples, corpus %s %.4f (%d / %d)",
+                 count, metric.upper(), corpus_rate, total_errors, total_units)
     logging.info("Mean utterance RTF: %.4f (feature-duration denominator)", mean_rtf)
     import csv
     os.makedirs(os.path.dirname(os.path.abspath(per_sample_file)), exist_ok=True)
     with open(per_sample_file, "w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=["idx", "PER", "phone_errors", "reference_phones", "RTF", "ref", "hyp"])
+        fields = ["idx", metric.upper(), error_field, ref_field, "RTF", "ref", "hyp"]
+        writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(per_sample)
-    return dict(per=corpus_per, rtf=mean_rtf, num_samples=count,
-                phone_errors=total_errors, reference_phones=total_phones)
+    return {metric: corpus_rate, "rtf": mean_rtf, "num_samples": count,
+            error_field: total_errors, ref_field: total_units}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -127,14 +133,18 @@ def main():
     parser.add_argument("--out", default="artifacts/evaluations/eval_per_sample.csv", help="Path for the per-sample CSV.")
     parser.add_argument(
         "--metric",
-        choices=("auto", "per"),
+        choices=("auto", "per", "wer"),
         default="auto",
-        help="Phone69 evaluation reports corpus PER.",
+        help="Report corpus PER for Phone69 or corpus WER for English word BPE.",
     )
+    parser.add_argument("--subset", choices=("dev-clean", "dev-other", "test-clean", "test-other"),
+                        help="Evaluate this split instead of data.test_subset.")
     args = parser.parse_args()
 
     # Config
     config = load_config(args.config)
+    if args.subset:
+        config.setdefault("data", {})["test_subset"] = args.subset
 
     # Logging
     debug = config.get("debug", False)
@@ -144,10 +154,7 @@ def main():
     # Build model from config (architecture, paths — all from YAML)
     logging.info("Building model from config …")
     model = LibriSpeechRNNTModule.from_config(config)
-    metric = args.metric
-    if metric == "auto":
-        metric = "per"
-    logging.info("Evaluation metric: %s", metric.upper())
+    logging.info("Evaluation subsets: %s", model.test_subsets)
     logging.info(
         "Decoding: beam_width=%s (%s)",
         model.beam_width,
@@ -184,7 +191,7 @@ def main():
         device,
         per_sample_file=args.out,
         max_utts=args.max_utts,
-        metric=metric,
+        metric=args.metric,
     )
 
 

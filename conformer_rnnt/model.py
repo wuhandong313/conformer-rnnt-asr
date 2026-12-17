@@ -242,7 +242,7 @@ def sequence_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any]
 def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> ConformerRNNT:
     """Build a Conformer-RNNT model from a config dictionary.
 
-    Accepts a full Phone69 config or its ``model`` section.
+    Accepts a full ASR config or its ``model`` section.
     """
     m = config.get("model", config)
     c = m.get("compression", {})
@@ -250,9 +250,17 @@ def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> ConformerRNNT:
     j = m.get("joiner", {})
     num_symbols = m.get("num_symbols")
     tokenizer = config.get("tokenizer", {})
-    if tokenizer.get("type", "phone69") != "phone69":
-        raise ValueError("Only the fixed tokenizer phone69 is supported")
-    if num_symbols is None:
+    kind = tokenizer.get("type", "phone69")
+    if kind == "word_bpe":
+        from word_bpe_tokenizer import DEFAULT_WORD_MODEL, WordBPETokenizer
+
+        size = WordBPETokenizer(tokenizer.get("model_path") or DEFAULT_WORD_MODEL).get_piece_size()
+        if num_symbols is not None and num_symbols != size:
+            raise ValueError(f"model.num_symbols={num_symbols} does not match word BPE size {size}")
+        num_symbols = size
+    elif kind != "phone69":
+        raise ValueError("Only the fixed tokenizer phone69 and word_bpe are supported")
+    elif num_symbols is None:
         from phone69_tokenizer import DEFAULT_PHONE69_VOCAB, FixedPhone69Tokenizer
         num_symbols = FixedPhone69Tokenizer(tokenizer.get("vocab_path") or DEFAULT_PHONE69_VOCAB).get_piece_size()
 

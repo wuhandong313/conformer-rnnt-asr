@@ -1,6 +1,6 @@
-"""LibriSpeech dataset with phoneme transcription support.
+"""LibriSpeech dataset with phone or word transcripts.
 
-Provides the LIBRISPEECH dataset class (reading phoneme .trans.txt files),
+Provides the LIBRISPEECH dataset class (reading chapter .trans.txt files),
 a CustomDataset wrapper for token-count-based batching, and the LibriSpeech
 LightningModule with data pipelines, training loop, and beam-search decoding.
 """
@@ -130,16 +130,14 @@ def _get_librispeech_metadata(
 
 
 class LIBRISPEECH(Dataset):
-    """LibriSpeech dataset with phoneme-level transcriptions.
-
-    Reads ``.flac`` audio and per-chapter Phone69 labels in the standard
-    LibriSpeech layout.
+    """Read FLAC audio with per-chapter labels or a checked English index.
 
     Args:
         root: Path to the dataset root directory.
         url: Dataset subset name, e.g. ``"train-clean-100"``.
         folder_in_archive: Top-level directory name inside the archive.
         download: If ``True``, download the dataset when not found locally.
+        word_manifest_dir: English index directory, relative to root or absolute.
     """
 
     _ext_txt = ".trans.txt"
@@ -152,6 +150,7 @@ class LIBRISPEECH(Dataset):
         folder_in_archive: str = FOLDER_IN_ARCHIVE,
         download: bool = False,
         transcript_suffix: str = "-ph",
+        word_manifest_dir: Optional[str] = None,
     ) -> None:
         self._url = url
         self._transcript_suffix = transcript_suffix
@@ -173,13 +172,26 @@ class LIBRISPEECH(Dataset):
                     f"Set `download=True` to download automatically."
                 )
 
-        self._walker = sorted(
-            str(p.stem) for p in Path(self._path).glob("*/*/*" + self._ext_audio)
-        )
+        self.word_index = None
+        if word_manifest_dir:
+            from word_bpe_tokenizer import read_word_index
+
+            if transcript_suffix != "":
+                raise ValueError("A word index requires the empty transcript suffix")
+            self.word_index = read_word_index(Path(root) / word_manifest_dir, url)
+            self._walker = sorted(self.word_index)
+        else:
+            self._walker = sorted(
+                str(p.stem) for p in Path(self._path).glob("*/*/*" + self._ext_audio)
+            )
 
     def get_metadata(self, n: int) -> Tuple[str, int, str, int, int, int]:
         """Get metadata for the n-th sample (filepath instead of waveform)."""
         fileid = self._walker[n]
+        if self.word_index is not None:
+            speaker, chapter, utterance = fileid.split("-")
+            path = os.path.join(self._url, speaker, chapter, fileid + self._ext_audio)
+            return path, SAMPLE_RATE, self.word_index[fileid][0], int(speaker), int(chapter), int(utterance)
         return _get_librispeech_metadata(
             fileid, self._archive, self._url, self._ext_audio, self._ext_txt,
             transcript_suffix=self._transcript_suffix,
@@ -207,19 +219,21 @@ class CustomDataset(torch.utils.data.Dataset):
     CUDA kernel indexes the joint output tensor with int32, so any batch
     with ``B × T × (U+1) × V >= 2^31`` elements crashes with an illegal
     memory access. When ``sp_model`` and ``rnnt_vocab`` are given, batches
-    are greedily split so every batch stays under ``numel_limit``; a single
-    sentence that alone exceeds the limit is dropped and reported.
+    are greedily split to stay under ``numel_limit``. An oversized single
+    utterance raises for indexed word data. Legacy datasets report drops.
 
     Args:
         base_dataset: A :class:`LIBRISPEECH` instance.
-        max_token_limit: Maximum target phones (IPA) or legacy chars per batch.
-        sp_model: Fixed Phone69 tokenizer.
+        max_token_limit: Maximum phones or English text characters per batch.
+        sp_model: Fixed Phone69 or word BPE tokenizer.
         rnnt_vocab: RNNT output vocab size V incl. blank (guard needs V > 0).
         strip_spaces: Space-stripping applied before legacy encoding — must
             match the training label extraction exactly.
         frames_per_char: Conservative encoder-output-frames-per-char ratio
             used to bound T (measured average ≈ 1.75 at 25 fps output).
         numel_limit: Batch element budget B×T×(U+1)×V (kernel limit 2^31).
+        hop_length: Waveform samples per Mel hop for indexed English data.
+        encoder_stride: Offline time reduction factor for indexed English data.
     """
 
     def __init__(
@@ -231,11 +245,17 @@ class CustomDataset(torch.utils.data.Dataset):
         strip_spaces: bool = True,
         frames_per_char: float = 3.0,
         numel_limit: float = 1.9e9,
+        hop_length: int = 160,
+        encoder_stride: int = 4,
     ):
         super().__init__()
         self.base_dataset = base_dataset
+        self.hop_length = hop_length
+        self.encoder_stride = encoder_stride
 
-        fileid_to_transcript = {}
+        fileid_to_transcript = {
+            uid: entry[0] for uid, entry in (base_dataset.word_index or {}).items()
+        }
         idx_target_lengths = [
             (idx, len(encode_transcript(sp_model, self._transcript(fileid, fileid_to_transcript), strip_spaces))
              if getattr(sp_model, "is_phone_tokenizer", False)
@@ -282,21 +302,20 @@ class CustomDataset(torch.utils.data.Dataset):
         self, idx_target_lengths, fileid_to_transcript, sp_model,
         rnnt_vocab, strip_spaces, frames_per_char, numel_limit,
     ):
-        """Split batches so B×T_est×(U+1)×V stays below the int32 limit.
-
-        U (real token count) is computed with the exact same encoding path
-        as ``_extract_labels``; T is bounded conservatively via
-        ``chars × frames_per_char``.
-        """
-        chars_by_idx = {
-            idx: len(fileid_to_transcript[fileid])
-            for idx, fileid in enumerate(self.base_dataset._walker)
-        }
-        token_len_by_idx = {}
-        for idx, fileid in enumerate(self.base_dataset._walker):
-            token_len_by_idx[idx] = len(encode_transcript(
-                sp_model, fileid_to_transcript[fileid], strip_spaces
-            ))
+        """Limit joint tensor sizes using indexed lengths or legacy character estimates."""
+        frame_lengths = []
+        token_lengths = []
+        for fileid in self.base_dataset._walker:
+            if self.base_dataset.word_index is not None:
+                # Centered Mel extraction, then offline stride with tail padding.
+                _, samples, pieces = self.base_dataset.word_index[fileid]
+                mel_frames = samples // self.hop_length + 1
+                frame_lengths.append((mel_frames + self.encoder_stride - 1) // self.encoder_stride)
+                token_lengths.append(pieces)
+            else:
+                text = fileid_to_transcript[fileid]
+                frame_lengths.append(len(text) * frames_per_char)
+                token_lengths.append(len(encode_transcript(sp_model, text, strip_spaces)))
 
         kept, dropped = [], []
         worst = 0.0
@@ -307,6 +326,8 @@ class CustomDataset(torch.utils.data.Dataset):
                 return
             if len(cur) == 1 and cur_t * cur_u * rnnt_vocab >= numel_limit:
                 fid = self.base_dataset._walker[cur[0]]
+                if self.base_dataset.word_index is not None:
+                    raise ValueError(f"{fid}: a single word transcript exceeds the RNN-T batch budget")
                 dropped.append((fid, int(cur_t), cur_u - 1))
                 return
             worst = max(worst, len(cur) * cur_t * cur_u * rnnt_vocab)
@@ -315,8 +336,8 @@ class CustomDataset(torch.utils.data.Dataset):
         for batch in self.batches:
             cur, cur_t, cur_u = [], 0.0, 0
             for i in batch:
-                t = chars_by_idx[i] * frames_per_char
-                u = token_len_by_idx[i] + 1  # +1: blank slot on the U axis
+                t = frame_lengths[i]
+                u = token_lengths[i] + 1  # +1: blank slot on the U axis
                 if cur and (
                     (len(cur) + 1) * max(cur_t, t) * max(cur_u, u) * rnnt_vocab
                     >= numel_limit
@@ -410,6 +431,8 @@ class LibriSpeechRNNTModule(LightningModule):
         global_stats_path: str,
         tokenizer_type: str = "phone69",
         phone69_vocab_path: Optional[str] = None,
+        word_model_path: Optional[str] = None,
+        word_manifest_dir: Optional[str] = None,
         # Model — encoder
         num_symbols: Optional[int] = None,
         input_dim: int = 80,
@@ -482,7 +505,7 @@ class LibriSpeechRNNTModule(LightningModule):
         val_subset: Union[str, List[str]] = "dev-clean",
         test_subset: Union[str, List[str]] = "test-clean",
         # Data — transcript protocol
-        # Per-chapter ARPABET transcript suffix; preserve complete phones.
+        # Use "-ph" for Phone69 or the empty suffix for English.
         transcript_suffix: str = "-ph",
         strip_spaces: bool = False,
         # Data — RNNT kernel overflow guard for the joint output tensor.
@@ -494,14 +517,24 @@ class LibriSpeechRNNTModule(LightningModule):
         super().__init__()
         self.save_hyperparameters()
 
-        # Only the fixed stressed ARPABET inventory is supported.
         self.tokenizer_type = tokenizer_type
-        if tokenizer_type != "phone69":
-            raise ValueError("Only the fixed tokenizer phone69 is supported")
-        self.is_phone_tokenizer = True
+        if tokenizer_type == "phone69":
+            self.tokenizer = FixedPhone69Tokenizer(phone69_vocab_path or DEFAULT_PHONE69_VOCAB)
+        elif tokenizer_type == "word_bpe":
+            from word_bpe_tokenizer import DEFAULT_WORD_MODEL, WordBPETokenizer
+
+            if transcript_suffix != "":
+                raise ValueError('word_bpe requires data.transcript_suffix: "" for English transcripts')
+            self.tokenizer = WordBPETokenizer(word_model_path or DEFAULT_WORD_MODEL)
+        else:
+            raise ValueError("Only the fixed tokenizer phone69 and word_bpe are supported")
+        if word_manifest_dir and (tokenizer_type != "word_bpe" or sequence_mode != "offline"):
+            raise ValueError("Indexed English data requires offline word_bpe")
+        self.word_manifest_dir = word_manifest_dir
+        self.encoder_stride = time_reduction_stride
+        self.is_phone_tokenizer = self.tokenizer.is_phone_tokenizer
         if strip_spaces:
-            raise ValueError(f"{tokenizer_type} requires data.strip_spaces: false to preserve phone boundaries")
-        self.tokenizer = FixedPhone69Tokenizer(phone69_vocab_path or DEFAULT_PHONE69_VOCAB)
+            raise ValueError(f"{tokenizer_type} requires data.strip_spaces: false to preserve boundaries")
         self.sp_model = self.tokenizer  # Legacy batch/decoding adapter name.
         self.blank_idx = self.tokenizer.get_piece_size()
         if num_symbols is not None and num_symbols != self.blank_idx:
@@ -704,6 +737,8 @@ class LibriSpeechRNNTModule(LightningModule):
             num_symbols=model_cfg.get("num_symbols"),
             tokenizer_type=config.get("tokenizer", {}).get("type", "phone69"),
             phone69_vocab_path=config.get("tokenizer", {}).get("vocab_path"),
+            word_model_path=config.get("tokenizer", {}).get("model_path"),
+            word_manifest_dir=data_cfg.get("word_manifest_dir"),
             input_dim=model_cfg.get("input_dim", 80),
             encoding_dim=model_cfg.get("encoding_dim", 512),
             **sequence_options_from_config(model_cfg),
@@ -1012,8 +1047,14 @@ class LibriSpeechRNNTModule(LightningModule):
                 "fingerprint": self.tokenizer.fingerprint,
                 "tokens": list(self.tokenizer.tokens),
             }
+        elif self.tokenizer_type == "word_bpe":
+            checkpoint["word_bpe_tokenizer"] = {"fingerprint": self.tokenizer.fingerprint}
 
     def validate_tokenizer_checkpoint(self, checkpoint):
+        if self.tokenizer_type == "word_bpe":
+            metadata = checkpoint.get("word_bpe_tokenizer") or {}
+            if metadata.get("fingerprint") != self.tokenizer.fingerprint:
+                raise ValueError("Checkpoint word BPE vocabulary is missing or differs from the configured model")
         if self.tokenizer_type == "phone69":
             metadata = checkpoint.get("phone69_tokenizer") or {}
             if metadata.get("fingerprint") != self.tokenizer.fingerprint:
@@ -1076,6 +1117,7 @@ class LibriSpeechRNNTModule(LightningModule):
                         self.librispeech_path,
                         url=subset,
                         transcript_suffix=self.transcript_suffix,
+                        word_manifest_dir=self.word_manifest_dir,
                     ),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
@@ -1083,6 +1125,8 @@ class LibriSpeechRNNTModule(LightningModule):
                     strip_spaces=self.strip_spaces,
                     frames_per_char=self.rnnt_frames_per_char,
                     numel_limit=self.rnnt_numel_limit,
+                    hop_length=self._mel_kwargs["hop_length"],
+                    encoder_stride=self.encoder_stride,
                 )
                 for subset in self.train_subsets
             ]
@@ -1106,6 +1150,7 @@ class LibriSpeechRNNTModule(LightningModule):
                         self.librispeech_path,
                         url=subset,
                         transcript_suffix=self.transcript_suffix,
+                        word_manifest_dir=self.word_manifest_dir,
                     ),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
@@ -1113,6 +1158,8 @@ class LibriSpeechRNNTModule(LightningModule):
                     strip_spaces=self.strip_spaces,
                     frames_per_char=self.rnnt_frames_per_char,
                     numel_limit=self.rnnt_numel_limit,
+                    hop_length=self._mel_kwargs["hop_length"],
+                    encoder_stride=self.encoder_stride,
                 )
                 for subset in self.val_subsets
             ]
@@ -1134,6 +1181,7 @@ class LibriSpeechRNNTModule(LightningModule):
                     self.librispeech_path,
                     url=subset,
                     transcript_suffix=self.transcript_suffix,
+                    word_manifest_dir=self.word_manifest_dir,
                 )
                 for subset in self.test_subsets
             ]

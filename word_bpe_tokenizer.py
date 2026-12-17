@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from pathlib import Path
 
 DEFAULT_WORD_MODEL = Path(__file__).resolve().parent / "assets/tokenizers/spm_bpe_4000_word_960h.model"
@@ -43,3 +45,26 @@ class WordBPETokenizer:
 
     def decode(self, ids) -> str:
         return self.processor.decode([int(i) for i in ids if i not in self.non_emitting_ids])
+
+
+def read_word_index(directory: Path, subset: str) -> dict[str, tuple[str, int, int]]:
+    """Load reference text, sample counts and BPE lengths from a checked split."""
+    path = directory / f"{subset}.jsonl"
+    meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    if meta["subset"] != subset or meta["tokenizer_sha256"] != WORD_MODEL_SHA256:
+        raise ValueError(f"{path}: wrong subset or word BPE vocabulary")
+    digest = hashlib.sha256()
+    records = {}
+    with path.open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            row = json.loads(line)
+            uid = row["id"]
+            if not re.fullmatch(r"[0-9]+-[0-9]+-[0-9]{4}", uid):
+                raise ValueError(f"{path}: invalid LibriSpeech ID {uid!r}")
+            if uid in records or row["num_samples"] <= 0 or row["num_pieces"] <= 0:
+                raise ValueError(f"{path}: duplicate or invalid record for {uid}")
+            records[uid] = row["text"], row["num_samples"], row["num_pieces"]
+    if len(records) != meta["utterances"] or digest.hexdigest() != meta["sha256"]:
+        raise ValueError(f"{path}: incomplete or changed word index")
+    return records
