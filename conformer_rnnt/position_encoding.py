@@ -1,10 +1,40 @@
-"""Sinusoidal positions for batch-first sequences."""
+"""Absolute input positions and rotary attention in original Mel coordinates."""
 
 import math
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
+
+
+class MelRotaryPositions:
+    """Per-batch RoPE shared by layers whose queries retain the same Gate7 centers."""
+
+    def __init__(self, centers: Tensor, head_dim: int) -> None:
+        if head_dim % 2:
+            raise ValueError("rope_mel requires an even attention head dimension")
+        # Prefix sums of integer Mel frame IDs stay exact even on long utterances.
+        self.prefix = F.pad(centers.cumsum(1), (1, 0))
+        channels = torch.arange(0, head_dim, 2, device=centers.device, dtype=torch.float32)
+        self.inv_freq = (-math.log(10000.0) * channels / head_dim).exp()
+        self.query_phases = self._phases(centers)
+
+    def _phases(self, positions: Tensor) -> Tuple[Tensor, Tensor]:
+        angles = positions[:, None, :, None].float() * self.inv_freq
+        return angles.cos(), angles.sin()
+
+    @staticmethod
+    def _rotate(x: Tensor, phases: Tuple[Tensor, Tensor]) -> Tensor:
+        cos, sin = (t.to(x.dtype) for t in phases)
+        even, odd = x[..., 0::2], x[..., 1::2]
+        return torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1).flatten(-2)
+
+    def rotate(self, q: Tensor, k: Tensor, cuts: Tensor, counts: Tensor) -> Tuple[Tensor, Tensor]:
+        """Use the same spans and uniform weights as the layer's pooled keys."""
+        totals = self.prefix.gather(1, cuts).diff(dim=1)
+        positions = totals.float() / counts.clamp_min(1)
+        return self._rotate(q, self.query_phases), self._rotate(k, self._phases(positions))
 
 
 def add_positions(states: Tensor) -> Tensor:
@@ -34,4 +64,4 @@ def make_position_encoding(kind: str, dropout: float) -> Optional[SinusoidalPosi
         return None
     if kind == "sinusoidal":
         return SinusoidalPositionEncoding(dropout)
-    raise ValueError("model.position_encoding must be none or sinusoidal")
+    raise ValueError("Use model.position_encoding none or sinusoidal, or rope_mel with projected Gate7 and segmented attention")

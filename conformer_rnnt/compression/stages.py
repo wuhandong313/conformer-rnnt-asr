@@ -202,16 +202,20 @@ class CompressionSchedule(torch.nn.Module):
         self.last_lengths = {"input": lengths if device_padded else lengths.tolist(), "stages": []}
         self.last_indices = [] if self.record_indices else None
 
-    def at_layer(self, layer, frames, lengths):
+    def at_layer(self, layer, frames, lengths, *, return_positions=False):
+        if return_positions and (layer != 0 or not self.after_projection):
+            raise ValueError("Original frame positions require projected Gate7")
         if layer not in self._index:
             return frames, lengths
         index = self._index[layer]
         module = self.stages[index]
         module.record_indices = self.record_indices
-        if self.device_padded:
-            output, result = module(frames, lengths, device_padded=True)
+        if return_positions:
+            result = module(frames, lengths, device_padded=self.device_padded, return_positions=True)
+        elif self.device_padded:
+            result = module(frames, lengths, device_padded=True)
         else:
-            output, result = module(frames, lengths)
+            result = module(frames, lengths)
         self.last_lengths["stages"].append({
             "after_layer": layer,
             "input_domain": self.definitions[index]["input_domain"],
@@ -223,4 +227,4 @@ class CompressionSchedule(torch.nn.Module):
             self.last_lengths["stages"][-1]["protected"] = module.last_anchor_lengths
         if self.record_indices:
             self.last_indices.append({"after_layer": layer, **module.last_indices})
-        return output, result
+        return result

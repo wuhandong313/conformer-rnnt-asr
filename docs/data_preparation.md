@@ -74,6 +74,14 @@ The [sinusoidal experiment](../configs/server_word_960h_projected_gate7_h64_c75_
 
 The same option works after fixed-stride reduction in the offline Conformer. Omit the option or set it to `none` for older checkpoints. Training and evaluation check the setting on load. For a matched comparison keep the same position encoding, front end and training settings when switching between full and segmented attention.
 
+### Relative positions in original Mel frames
+
+The [Gate7 RoPE recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_rope_mel_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml) sets `model.position_encoding` to `rope_mel` and starts a separate 960h run from scratch. It keeps the four layers, 256 channels, 8 heads, 75% extrema candidate budget, BF16 batch limits and early stopping settings. The parameter count stays at 7,323,683.
+
+Gate7 passes the original index of each retained center to every attention layer. One index step is a 10 ms Mel hop. Each layer forms its own extrema segments. It rotates each projected query at its center index and each projected key at the arithmetic mean of the center indices in its segment, including fractional positions. The query–key dot product therefore depends on relative time. Values, segment length bias and CTC lengths are unchanged. The encoder applies no additive input positions in this mode.
+
+Use one projected Gate7 stage with segmented attention and an even head dimension. Use the same position mode for evaluation and resume. Checkpoints from the `none` and `sinusoidal` runs are incompatible with this recipe. For evaluation from original FLACs, omit `data.word_mel_cache_dir` while keeping `model.position_encoding: rope_mel`.
+
 ### Larger batches with BF16 mixed precision
 
 The [BF16 training recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml) starts a separate 50-epoch 960h experiment with the same Gate7 and four-layer CTC architecture. It needs a BF16-capable accelerator. Each batch is bounded by 192,000 padded Mel frames and 20,000 target pieces. The fourfold budget increase is paired with 1,250 warmup updates, validation every 500 steps and training checkpoint selection every 125 steps. These intervals approximately preserve the original amount of audio between events. The peak Adam learning rate remains 0.0005.

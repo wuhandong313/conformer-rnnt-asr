@@ -1,6 +1,6 @@
 """Dual-head Gate7 pooling on projected Mel frames."""
 
-from typing import Optional
+from typing import Optional, Tuple
 
 import torch
 from torch import Tensor, nn
@@ -12,6 +12,12 @@ from conformer_rnnt.compression.detectors import adjacent_cosine_distances
 
 def pool_by_center(frames: Tensor, logits: Tensor, valid: Tensor, selected: Tensor,
                    max_count: int) -> Tensor:
+    """Pool features without exposing the original Mel coordinates."""
+    return _pool_with_centers(frames, logits, valid, selected, max_count)[0]
+
+
+def _pool_with_centers(frames: Tensor, logits: Tensor, valid: Tensor, selected: Tensor,
+                       max_count: int) -> Tuple[Tensor, Tensor]:
     """Assign each frame to its closest center, breaking midpoint ties to the left.
 
     Each group has its own softmax. Padding contributes neither mass nor signal.
@@ -35,7 +41,7 @@ def pool_by_center(frames: Tensor, logits: Tensor, valid: Tensor, selected: Tens
     weights = mass / denom.gather(1, groups).clamp_min(1.0)
     values = frames * weights.to(frames.dtype).unsqueeze(-1)
     bank = frames.new_zeros((batch, max_count, width))
-    return bank.scatter_add_(1, groups.unsqueeze(-1).expand_as(values), values)
+    return bank.scatter_add_(1, groups.unsqueeze(-1).expand_as(values), values), centers
 
 
 def project_windows(frames: Tensor, linear: nn.Linear) -> Tensor:
@@ -70,8 +76,9 @@ class ProjectedGate7(nn.Module):
         self.last_indices = None
         self.policy_log_prob: Optional[Tensor] = None
 
-    def forward(self, frames: Tensor, lengths: Tensor, *, device_padded: bool = False):
-        """The device path returns a padded bank for the encoder to trim once."""
+    def forward(self, frames: Tensor, lengths: Tensor, *, device_padded: bool = False,
+                return_positions: bool = False):
+        """Optionally return the sorted retained frame IDs used for this exact draw."""
         batch, time, width = frames.shape
         self.last_indices = None
         self.policy_log_prob = None
@@ -98,6 +105,8 @@ class ProjectedGate7(nn.Module):
             if not max_count:
                 if self.record_indices:
                     self.last_indices = dict(centres=[[] for _ in sizes], retained=[[] for _ in sizes])
+                if return_positions:
+                    return frames[:, :0], result, frames.new_empty((batch, 0), dtype=torch.long)
                 return frames[:, :0], result
             centers, existing, required = pack_candidates(candidates, anchors, frames.device)
 
@@ -126,4 +135,7 @@ class ProjectedGate7(nn.Module):
                 centres=candidates,
                 retained=[row.nonzero().flatten().tolist() for row in selected],
             )
-        return pool_by_center(frames, logits, valid, selected, max_count), result
+        pooled, retained = _pool_with_centers(frames, logits, valid, selected, max_count)
+        if return_positions:
+            return pooled, result, retained.masked_fill(retained == time, 0)
+        return pooled, result

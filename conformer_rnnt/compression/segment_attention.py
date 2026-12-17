@@ -80,7 +80,7 @@ class SegmentAttention(nn.Module):
         batch, length, _ = x.shape
         return x.reshape(batch, length, self.num_heads, -1).transpose(1, 2)
 
-    def forward(self, query, key, value, key_padding_mask=None, need_weights=False):
+    def forward(self, query, key, value, key_padding_mask=None, need_weights=False, *, rotary=None):
         if key is not query or value is not query or need_weights:
             raise ValueError("SegmentAttention expects self-attention without returned weights")
         x = query.transpose(0, 1)
@@ -108,6 +108,9 @@ class SegmentAttention(nn.Module):
         d = self.embed_dim
         q = self.heads(F.linear(x, self.in_proj_weight[:d], self.in_proj_bias[:d]))
         k, v = F.linear(bank, self.in_proj_weight[d:], self.in_proj_bias[d:]).chunk(2, -1)
+        k = self.heads(k)
+        if rotary is not None:
+            q, k = rotary.rotate(q, k, cuts, counts)
         # Zero-size slots contribute zero probability. A fully padded row uses a
         # single inert key to keep its softmax finite before masking its outputs.
         mass = counts.clone()
@@ -117,7 +120,7 @@ class SegmentAttention(nn.Module):
         bias = F.pad(bias, (0, (-bias.size(1)) % 8))[:, : counts.size(1)]
         context = F.scaled_dot_product_attention(
             q,
-            self.heads(k),
+            k,
             self.heads(v),
             attn_mask=bias[:, None, None, :],
             dropout_p=self.dropout if self.training else 0.0,
