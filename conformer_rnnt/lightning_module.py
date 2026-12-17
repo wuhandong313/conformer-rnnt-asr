@@ -424,6 +424,7 @@ class LibriSpeechRNNTModule(LightningModule):
         num_layers_block2: Conformer layers after compression.
         depthwise_conv_kernel_size: Depthwise conv kernel size.
         dropout: Dropout probability.
+        position_encoding: Offline input positions, either none or sinusoidal.
         compression_filter: Dynamic compression mode.
         hanning_window_size: Hanning window size.
         weight_predictor_mode: Weight predictor input mode.
@@ -493,6 +494,7 @@ class LibriSpeechRNNTModule(LightningModule):
         encoder_num_layers: Optional[int] = None,
         compression_stages: Optional[List[dict]] = None,
         segment_attention: Optional[dict] = None,
+        position_encoding: str = "none",
         paper_control: Optional[dict] = None,
         atome_auxiliary: Optional[dict] = None,
         compression_execution_backend: str = "reference",
@@ -618,6 +620,7 @@ class LibriSpeechRNNTModule(LightningModule):
             encoder_num_layers=encoder_num_layers,
             compression_stages=compression_stages,
             segment_attention=segment_attention,
+            position_encoding=position_encoding,
             paper_control=paper_control,
             compression_execution_backend=compression_execution_backend,
             symbol_embedding_dim=symbol_embedding_dim,
@@ -705,6 +708,9 @@ class LibriSpeechRNNTModule(LightningModule):
                     if self.control_kind in {"tadastride", "atome_conformer"} else None,
                     "atome_auxiliary": atome_auxiliary,
                 }
+            # Preserve exact historical checkpoint definitions when disabled.
+            if position_encoding != "none":
+                self.offline_native_definition["position_encoding"] = position_encoding
         right_pad = right_context_length  # legacy only; offline pipeline omits this operation
         self.train_data_pipeline = torch.nn.Sequential(
             FunctionalModule(piecewise_linear_log),
@@ -784,6 +790,7 @@ class LibriSpeechRNNTModule(LightningModule):
             global_stats_path=paths.get("global_stats_path", "assets/statistics/global_stats.json"),
             # Encoder
             decoder=model_cfg.get("decoder", "rnnt"),
+            position_encoding=model_cfg.get("position_encoding", "none"),
             num_symbols=model_cfg.get("num_symbols"),
             tokenizer_type=config.get("tokenizer", {}).get("type", "phone69"),
             phone69_vocab_path=config.get("tokenizer", {}).get("vocab_path"),
@@ -1131,6 +1138,13 @@ class LibriSpeechRNNTModule(LightningModule):
     def on_load_checkpoint(self, checkpoint):
         self.validate_tokenizer_checkpoint(checkpoint)
         definition = checkpoint.get("offline_native_definition")
+        saved_positions = (definition or {}).get("position_encoding", "none")
+        expected_positions = (self.offline_native_definition or {}).get("position_encoding", "none")
+        if saved_positions != expected_positions:
+            raise ValueError(
+                f"Checkpoint offline position_encoding={saved_positions!r} differs from "
+                f"model.position_encoding={expected_positions!r}"
+            )
         if (self.sequence_mode == "offline" or (definition or {}).get("version") == 3) and definition != self.offline_native_definition:
             if self.control_kind or (definition or {}).get("version") == 3:
                 raise ValueError("Checkpoint does not match the paper-control encoder definition")

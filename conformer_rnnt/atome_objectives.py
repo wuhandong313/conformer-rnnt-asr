@@ -4,7 +4,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from conformer_rnnt.compression.atome import add_positions, padding
+from conformer_rnnt.compression.atome import padding
+from conformer_rnnt.position_encoding import add_positions
 
 
 class AuxiliaryPhoneDecoders(nn.Module):

@@ -19,6 +19,7 @@ from torch import Tensor
 from torchaudio.models import Conformer
 
 from conformer_rnnt.compression import DynamicCompression, NaturalPeakCompression
+from conformer_rnnt.position_encoding import make_position_encoding
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -76,6 +77,7 @@ class ConformerEncoder(torch.nn.Module):
         num_layers_block1: Layers before compression. Default: 2.
         num_layers_block2: Layers after compression. Default: 8.
         dropout: Dropout probability. Default: 0.1.
+        position_encoding: Optional sinusoidal positions after offline time reduction.
         depthwise_conv_kernel_size: Depthwise conv kernel. Default: 31.
         compression_filter: ``"none"`` | ``"fir"`` | ``"savgol"`` |
             ``"savgol_hanning"`` | ``"hanning"`` | ``"naive"``.
@@ -107,12 +109,16 @@ class ConformerEncoder(torch.nn.Module):
         compression_keep_rate: Optional[float] = None,
         sequence_mode: str = "legacy",
         compression_execution_backend: str = "reference",
+        position_encoding: str = "none",
     ) -> None:
         super().__init__()
         if compression_execution_backend != "reference" and sequence_mode != "offline":
             raise ValueError("Batched compression backend requires offline mode")
         if sequence_mode not in {"legacy", "offline"}:
             raise ValueError(f"Unknown sequence_mode: {sequence_mode}")
+        if sequence_mode != "offline" and position_encoding != "none":
+            raise ValueError("position_encoding requires an offline encoder")
+        self.position_encoding = make_position_encoding(position_encoding, dropout)
         self.sequence_mode = sequence_mode
         if sequence_mode == "offline" and (
             right_context_length != 0 or compression_right_context_length is not None
@@ -214,6 +220,8 @@ class ConformerEncoder(torch.nn.Module):
         valid = torch.arange(input.size(1), device=input.device)[None, :] < lengths[:, None]
         input = input.masked_fill(~valid[:, :, None], 0.0)
         x, lengths = self.time_reduction(self.input_linear(input), lengths)
+        if self.position_encoding is not None:
+            x = self.position_encoding(x, lengths)
         x, lengths = self.conformer1(x, lengths)
         x, lengths = self.compression(x, lengths)
         x, lengths = self.conformer2(x, lengths)

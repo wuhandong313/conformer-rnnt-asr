@@ -68,6 +68,12 @@ Each of the four Conformer layers recomputes natural extrema for key and value p
 python train.py configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_s42_e50.yaml
 ```
 
+### Sinusoidal positions for the four-layer encoder
+
+The [sinusoidal experiment](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_sinusoidal_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml) starts from scratch in its own directory with the cached BF16 training settings below. It follows the [four-layer LibriSpeech reference implementation](https://github.com/hannabdul/etf4asr/blob/main/models/model/conformer_model.py#L102-L111). Set `model.position_encoding` to `sinusoidal` to add fixed sine and cosine vectors once after Gate7 and before the first Conformer layer. Positions start at zero on the compressed sequence. The encoder applies `model.dropout` to the sum and zeros padded frames. The position vectors add no trainable parameters.
+
+The same option works after fixed-stride reduction in the offline Conformer. Omit the option or set it to `none` for older checkpoints. Training and evaluation check the setting on load. For a matched comparison keep the same position encoding, front end and training settings when switching between full and segmented attention.
+
 ### Larger batches with BF16 mixed precision
 
 The [BF16 training recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml) starts a separate 50-epoch 960h experiment with the same Gate7 and four-layer CTC architecture. It needs a BF16-capable accelerator. Each batch is bounded by 192,000 padded Mel frames and 20,000 target pieces. The fourfold budget increase is paired with 1,250 warmup updates, validation every 500 steps and training checkpoint selection every 125 steps. These intervals approximately preserve the original amount of audio between events. The peak Adam learning rate remains 0.0005.

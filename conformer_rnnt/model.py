@@ -118,6 +118,7 @@ def conformer_rnnt_model(
     encoder_num_layers: Optional[int] = None,
     compression_stages: Optional[List[dict]] = None,
     segment_attention: Optional[dict] = None,
+    position_encoding: str = "none",
     compression_execution_backend: str = "reference",
     # Output head. num_symbols includes blank at this low-level API.
     decoder: str = "rnnt",
@@ -149,6 +150,8 @@ def conformer_rnnt_model(
         # The paper control handles reduction. The backbone's ordinary compressor is a passthrough.
         compression_execution_backend = "reference"
     if paper_control is not None:
+        if position_encoding != "none":
+            raise ValueError("Paper controls define their own position encoding")
         if kind not in {"tadastride", "atome", "atome_conformer"}:
             raise ValueError("Unknown paper_control.method")
         if compression_execution_backend != "reference":
@@ -176,6 +179,7 @@ def conformer_rnnt_model(
             time_reduction_stride=time_reduction_stride,
             num_heads=num_heads, ffn_dim=ffn_dim, num_layers=encoder_num_layers,
             compression_stages=compression_stages, segment_attention=segment_attention, dropout=dropout,
+            position_encoding=position_encoding,
             depthwise_conv_kernel_size=depthwise_conv_kernel_size,
             compression_execution_backend=compression_execution_backend,
         )
@@ -212,6 +216,7 @@ def conformer_rnnt_model(
             compression_mixer=compression_mixer,
             compression_keep_rate=compression_keep_rate,
             sequence_mode=sequence_mode,
+            position_encoding=position_encoding,
             compression_execution_backend=compression_execution_backend,
         )
     if decoder == "ctc":
@@ -277,6 +282,7 @@ def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> Union[ConformerR
         encoding_dim=m.get("encoding_dim", 512),
         num_symbols=num_symbols + 1,  # +blank
         decoder=m.get("decoder", "rnnt"),
+        position_encoding=m.get("position_encoding", "none"),
         **sequence_options_from_config(m),
         **placement_options_from_config(m),
         paper_control=m.get("paper_control"),

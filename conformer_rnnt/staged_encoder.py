@@ -9,6 +9,7 @@ from torch import Tensor
 from conformer_rnnt.compression.stages import CompressionSchedule
 from conformer_rnnt.compression.segment_attention import SegmentAttention, segment_options
 from conformer_rnnt.encoder import TimeReduction, _make_conformer
+from conformer_rnnt.position_encoding import make_position_encoding
 
 
 class StagedConformerEncoder(torch.nn.Module):
@@ -25,6 +26,7 @@ class StagedConformerEncoder(torch.nn.Module):
         depthwise_conv_kernel_size: int = 31,
         compression_execution_backend: str = "reference",
         segment_attention: Optional[dict] = None,
+        position_encoding: str = "none",
     ) -> None:
         super().__init__()
         self.sequence_mode = "offline"
@@ -32,6 +34,7 @@ class StagedConformerEncoder(torch.nn.Module):
         dim = time_reduction_input_dim * time_reduction_stride
         self.input_linear = torch.nn.Linear(input_dim, time_reduction_input_dim, bias=False)
         self.time_reduction = TimeReduction(time_reduction_stride, pad_to_stride=True)
+        self.position_encoding = make_position_encoding(position_encoding, dropout)
         self.compression = CompressionSchedule(
             compression_stages, num_layers, input_dim, dim,
             execution_backend=compression_execution_backend,
@@ -92,8 +95,12 @@ class StagedConformerEncoder(torch.nn.Module):
             # torchaudio's padding mask. Trim before convolution/BatchNorm so
             # unused capacity cannot alter batch statistics or CTC lengths.
             width = int(lengths.max())
-            padding = torch.arange(width, device=x.device)[None, :] >= lengths[:, None]
-            x = x[:, :width].contiguous().transpose(0, 1)
+            x = x[:, :width].contiguous()
+        if self.position_encoding is not None:
+            x = self.position_encoding(x, lengths)
+        if device_padded:
+            padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
+            x = x.transpose(0, 1)
             for layer in self.conformer_blocks[0].conformer_layers:
                 x = layer(x, padding)
             x = x.transpose(0, 1)

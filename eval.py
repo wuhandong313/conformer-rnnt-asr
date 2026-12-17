@@ -177,6 +177,8 @@ def main():
     logging.info("Loading checkpoint: %s", ckpt_path)
     ckpt = torch.load(ckpt_path, map_location="cpu")
     if (model.decoder_type == "ctc"
+            or config["model"].get("position_encoding", "none") != "none"
+            or "position_encoding" in (ckpt.get("offline_native_definition") or {})
             or config["model"].get("paper_control") is not None
             or config["model"].get("compression", {}).get("stages") is not None
             or (ckpt.get("offline_native_definition") or {}).get("version") == 3):

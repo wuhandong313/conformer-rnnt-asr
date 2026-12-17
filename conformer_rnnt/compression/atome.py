@@ -1,10 +1,10 @@
 """Utterance-based Adjacent Token Merging (Li et al., Interspeech 2023)."""
 
-import math
-
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
+
+from conformer_rnnt.position_encoding import add_positions
 
 
 def padding(lengths, steps):
@@ -106,15 +106,6 @@ class VGGSubsampling(nn.Module):
                 lengths = (lengths + 1) // 2
         x = self.project(x.transpose(1, 2).flatten(2))
         return x.masked_fill(padding(lengths, x.size(1))[:, :, None], 0.0), lengths
-
-
-def add_positions(states):
-    dim = states.size(-1)
-    pos = torch.arange(states.size(1), device=states.device, dtype=torch.float32)[:, None]
-    channels = torch.arange(0, dim, 2, device=states.device, dtype=torch.float32)
-    angles = pos * (-math.log(10000.0) * channels / dim).exp()
-    embedding = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)[:, :dim]
-    return states + embedding.to(states.dtype)
 
 
 class AttentionMergeLayer(nn.Module):
