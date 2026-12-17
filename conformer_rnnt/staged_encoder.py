@@ -12,7 +12,7 @@ from conformer_rnnt.encoder import TimeReduction, _make_conformer
 
 
 class StagedConformerEncoder(torch.nn.Module):
-    """Layer 0 compresses model-input Mel; other stages follow global layers.
+    """Layer 0 compresses raw or projected Mel. Other stages follow global layers.
 
     This is opt-in. Existing two-block encoders keep their construction, state
     keys, random initialization order and forward path.
@@ -36,6 +36,8 @@ class StagedConformerEncoder(torch.nn.Module):
             compression_stages, num_layers, input_dim, dim,
             execution_backend=compression_execution_backend,
         )
+        if self.compression.after_projection and time_reduction_stride != 1:
+            raise ValueError("Projected Gate7 requires time_reduction_stride=1")
         self.block_ends = [
             stage["after_layer"] for stage in self.compression.definitions if stage["after_layer"] > 0
         ] + [num_layers]
@@ -53,6 +55,9 @@ class StagedConformerEncoder(torch.nn.Module):
             "mel_input": "after_existing_data_pipeline_before_projection_and_stacking",
         }
 
+        if self.compression.after_projection:
+            self.placement_definition["mel_input"] = "after_input_linear_before_first_conformer"
+
         if segment_attention is not None:
             options = segment_options(segment_attention, num_layers)
             self.placement_definition["segment_attention"] = options
@@ -65,8 +70,12 @@ class StagedConformerEncoder(torch.nn.Module):
         self.compression.start_batch(lengths)
         valid = torch.arange(input.size(1), device=input.device)[None, :] < lengths[:, None]
         x = input.masked_fill(~valid[:, :, None], 0.0)
-        x, lengths = self.compression.at_layer(0, x, lengths)
-        x, lengths = self.time_reduction(self.input_linear(x), lengths)
+        if self.compression.after_projection:
+            x, lengths = self.compression.at_layer(0, self.input_linear(x), lengths)
+        else:
+            x, lengths = self.compression.at_layer(0, x, lengths)
+            x = self.input_linear(x)
+        x, lengths = self.time_reduction(x, lengths)
         self.compression.last_lengths["encoder_input"] = lengths.tolist()
         self.compression.last_lengths["stride"] = self.time_reduction_stride
         for end, block in zip(self.block_ends, self.conformer_blocks):

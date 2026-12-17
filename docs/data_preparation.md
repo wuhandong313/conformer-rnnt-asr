@@ -58,6 +58,16 @@ python eval.py configs/server_word_960h_offline_stride4_dim152_ctc.yaml \
 
 WER counts decoded words across the corpus. Phone69 checkpoints and PER remain separate. Preparing data does not launch training.
 
+### Four-layer CTC with projected Gate7 and extrema attention
+
+The [960h Gate7 recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_s42_e50.yaml) starts from scratch with the same 4,000 English pieces and blank ID 4000. It projects each 80-bin Mel frame to width 256. A single seven-frame gate follows this projection with stride 1. The shared 64-unit network has independent 16-unit heads for center scores and pooling weights. The gate budgets 75% of the cosine extrema, rounded to the nearest integer and raised if required by coverage anchors. All frames contribute to weighted pooling around the nearest retained center. Actual output lengths depend on the input.
+
+Each of the four Conformer layers recomputes natural extrema for key and value pooling while keeping one query per incoming frame. CTC uses the lengths returned by the gate. The stride-4 alignment bound does not apply to this recipe. Evaluation uses greedy word-level WER. Use the same YAML for training and decoding.
+
+```bash
+python train.py configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_s42_e50.yaml
+```
+
 ## Prepare Phone69 chapter labels
 
 The official audio archives contain English text, not the Phone69 references used in these experiments. The original `extract_ph.py` in the Emformer project distributed existing flat MFA-derived labels into chapter files; it did not generate new phonemes. Use the original labels, rather than substituting a new G2P or forced-alignment run.
