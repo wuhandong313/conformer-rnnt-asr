@@ -466,6 +466,7 @@ class LibriSpeechRNNTModule(LightningModule):
         phone69_vocab_path: Optional[str] = None,
         word_model_path: Optional[str] = None,
         word_manifest_dir: Optional[str] = None,
+        word_mel_cache_dir: Optional[str] = None,
         # Model — encoder
         decoder: str = "rnnt",
         num_symbols: Optional[int] = None,
@@ -574,6 +575,10 @@ class LibriSpeechRNNTModule(LightningModule):
         if word_manifest_dir and (tokenizer_type != "word_bpe" or sequence_mode != "offline"):
             raise ValueError("Indexed English data requires offline word_bpe")
         self.word_manifest_dir = word_manifest_dir
+        if word_mel_cache_dir and (not word_manifest_dir or decoder != "ctc" or not max_padded_frames):
+            raise ValueError("Mel cache requires indexed offline word CTC and a padded frame budget")
+        self.word_mel_cache_dir = word_mel_cache_dir
+        self._stats_path = global_stats_path
         self.encoder_stride = time_reduction_stride
         self.is_phone_tokenizer = self.tokenizer.is_phone_tokenizer
         if strip_spaces:
@@ -768,6 +773,8 @@ class LibriSpeechRNNTModule(LightningModule):
         joiner_cfg = model_cfg.get("joiner", {})
         training_cfg = config.get("training", {})
         data_cfg = config.get("data", {})
+        if data_cfg.get("word_mel_cache_dir") and config.get("trainer", {}).get("precision") != "bf16-mixed":
+            raise ValueError("Normalized BF16 Mel cache requires trainer.precision=bf16-mixed")
         aug_cfg = data_cfg.get("spec_augment", {})
         decoding_cfg = config.get("decoding", {})
 
@@ -782,6 +789,7 @@ class LibriSpeechRNNTModule(LightningModule):
             phone69_vocab_path=config.get("tokenizer", {}).get("vocab_path"),
             word_model_path=config.get("tokenizer", {}).get("model_path"),
             word_manifest_dir=data_cfg.get("word_manifest_dir"),
+            word_mel_cache_dir=data_cfg.get("word_mel_cache_dir"),
             input_dim=model_cfg.get("input_dim", 80),
             encoding_dim=model_cfg.get("encoding_dim", 512),
             **sequence_options_from_config(model_cfg),
@@ -883,35 +891,27 @@ class LibriSpeechRNNTModule(LightningModule):
     # ------------------------------------------------------------------
     # Feature extraction
     # ------------------------------------------------------------------
-    def _train_extract_features(self, samples: List):
-        mel = self._get_mel_transform()
-        mel_features = [
-            mel(sample[0].squeeze()).transpose(1, 0)
-            for sample in samples
-        ]
-        features = torch.nn.utils.rnn.pad_sequence(mel_features, batch_first=True)
-        lengths = torch.tensor(
-            [elem.shape[0] for elem in mel_features], dtype=torch.int32
-        )
-        features = self.train_data_pipeline(features)
+    def _batch_features(self, samples: List, pipeline):
+        if self.word_mel_cache_dir:
+            # Cached frames already include the log transform and normalization.
+            # Retain FP32 for stochastic masking, then autocast in the encoder.
+            features = [sample[0] for sample in samples]
+            pipeline = pipeline[2:]
+        else:
+            mel = self._get_mel_transform()
+            features = [mel(sample[0].squeeze()).transpose(1, 0) for sample in samples]
+        lengths = torch.tensor([feat.size(0) for feat in features], dtype=torch.int32)
+        batch = torch.nn.utils.rnn.pad_sequence(features, batch_first=True)
+        batch = pipeline(batch.float() if self.word_mel_cache_dir else batch)
         if self.sequence_mode == "offline":
-            features = self._mask_feature_padding(features, lengths)
-        return features, lengths
+            batch = self._mask_feature_padding(batch, lengths)
+        return batch, lengths
+
+    def _train_extract_features(self, samples: List):
+        return self._batch_features(samples, self.train_data_pipeline)
 
     def _valid_extract_features(self, samples: List):
-        mel = self._get_mel_transform()
-        mel_features = [
-            mel(sample[0].squeeze()).transpose(1, 0)
-            for sample in samples
-        ]
-        features = torch.nn.utils.rnn.pad_sequence(mel_features, batch_first=True)
-        lengths = torch.tensor(
-            [elem.shape[0] for elem in mel_features], dtype=torch.int32
-        )
-        features = self.valid_data_pipeline(features)
-        if self.sequence_mode == "offline":
-            features = self._mask_feature_padding(features, lengths)
-        return features, lengths
+        return self._batch_features(samples, self.valid_data_pipeline)
 
     @staticmethod
     def _mask_feature_padding(features, lengths):
@@ -1170,17 +1170,25 @@ class LibriSpeechRNNTModule(LightningModule):
     # ------------------------------------------------------------------
     # DataLoaders
     # ------------------------------------------------------------------
+    def _dataset(self, subset):
+        if self.word_mel_cache_dir:
+            from conformer_rnnt.mel_cache import CachedWordMel
+
+            return CachedWordMel(
+                self.word_mel_cache_dir, Path(self.librispeech_path) / self.word_manifest_dir,
+                subset, self._stats_path, self._mel_kwargs,
+            )
+        return LIBRISPEECH(
+            self.librispeech_path, url=subset, transcript_suffix=self.transcript_suffix,
+            word_manifest_dir=self.word_manifest_dir,
+        )
+
     def train_dataloader(self):
         # One CustomDataset per subset (batches never mix subsets), then concat
         dataset = torch.utils.data.ConcatDataset(
             [
                 CustomDataset(
-                    LIBRISPEECH(
-                        self.librispeech_path,
-                        url=subset,
-                        transcript_suffix=self.transcript_suffix,
-                        word_manifest_dir=self.word_manifest_dir,
-                    ),
+                    self._dataset(subset),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
                     rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
@@ -1209,12 +1217,7 @@ class LibriSpeechRNNTModule(LightningModule):
         dataset = torch.utils.data.ConcatDataset(
             [
                 CustomDataset(
-                    LIBRISPEECH(
-                        self.librispeech_path,
-                        url=subset,
-                        transcript_suffix=self.transcript_suffix,
-                        word_manifest_dir=self.word_manifest_dir,
-                    ),
+                    self._dataset(subset),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
                     rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
@@ -1239,17 +1242,7 @@ class LibriSpeechRNNTModule(LightningModule):
         )
 
     def test_dataloader(self):
-        dataset = torch.utils.data.ConcatDataset(
-            [
-                LIBRISPEECH(
-                    self.librispeech_path,
-                    url=subset,
-                    transcript_suffix=self.transcript_suffix,
-                    word_manifest_dir=self.word_manifest_dir,
-                )
-                for subset in self.test_subsets
-            ]
-        )
+        dataset = torch.utils.data.ConcatDataset([self._dataset(subset) for subset in self.test_subsets])
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=1,

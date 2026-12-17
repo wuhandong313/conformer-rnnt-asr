@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from conformer_rnnt.compression.batched_cosine import frame_mask_from_cosine_distances
+from conformer_rnnt.compression.batched_cosine import extrema_capacity, frame_mask_from_cosine_distances
 from conformer_rnnt.compression.detectors import adjacent_cosine_distances
 
 
@@ -29,7 +29,7 @@ def segment_options(options, depth):
     return dict(method="fixed", reference_counts=[list(pair) for pair in pairs])
 
 
-def segment_boundaries(x, lengths, reference=None):
+def segment_boundaries(x, lengths, reference=None, *, static_capacity=False):
     """Half-open spans, following the native peak+1 and valley frame convention.
 
     Real extrema at the same frame form one boundary. A nonempty flat or
@@ -45,13 +45,17 @@ def segment_boundaries(x, lengths, reference=None):
         # nonzero(), this has a static shape and needs no extra CUDA sync.
         positions = torch.arange(time, device=x.device)
         ordered = torch.where(starts, positions, lengths[:, None]).sort(dim=1).values
-        groups = max(1, int(counts.max()))
+        # Frame zero starts a segment. Real extrema can only land in [1, T-2].
+        # A shape-derived capacity avoids reading back the maximum at each layer.
+        groups = (1 + extrema_capacity(max(time - 2, 0)) if static_capacity
+                  else max(1, int(counts.max())))
         cuts = torch.cat((ordered[:, :groups], lengths[:, None]), dim=1)
     else:
         queries, segments = reference
         counts = (2 * lengths * segments + queries) // (2 * queries)
         counts = counts.clamp_min(1).minimum(lengths)
-        groups = max(1, int(counts.max()))
+        groups = (max(1, (2 * time * segments + queries) // (2 * queries)) if static_capacity
+                  else max(1, int(counts.max())))
         offsets = torch.arange(groups + 1, device=x.device)
         cuts = (offsets * lengths[:, None] // counts[:, None].clamp_min(1)).minimum(lengths[:, None])
     return cuts, counts
@@ -60,9 +64,10 @@ def segment_boundaries(x, lengths, reference=None):
 class SegmentAttention(nn.Module):
     """Self-attention on [time,batch,dim], with unmodified dense-checkpoint parameters."""
 
-    def __init__(self, original, reference=None):
+    def __init__(self, original, reference=None, *, static_capacity=False):
         super().__init__()
         self.reference = reference
+        self.static_capacity = static_capacity
         self.embed_dim = original.embed_dim
         self.num_heads = original.num_heads
         self.dropout = original.dropout
@@ -89,7 +94,9 @@ class SegmentAttention(nn.Module):
             raise ValueError("Expected a boolean [batch,time] right-padding mask")
         lengths = (~padding).sum(1)
         x = x.masked_fill(padding.unsqueeze(-1), 0)
-        cuts, self.last_segment_counts = segment_boundaries(x, lengths, self.reference)
+        cuts, self.last_segment_counts = segment_boundaries(
+            x, lengths, self.reference, static_capacity=self.static_capacity,
+        )
         counts = cuts.diff(dim=1)
 
         # A prefix sum makes every valid input contribute to exactly one differentiable mean.

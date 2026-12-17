@@ -64,28 +64,46 @@ class StagedConformerEncoder(torch.nn.Module):
             pairs = options.get("reference_counts", [None] * num_layers)
             layers = [layer for block in self.conformer_blocks for layer in block.conformer_layers]
             for layer, reference in zip(layers, pairs):
-                layer.self_attn = SegmentAttention(layer.self_attn, reference)
+                layer.self_attn = SegmentAttention(
+                    layer.self_attn, reference, static_capacity=compression_execution_backend == "batched",
+                )
 
     def forward(self, input: Tensor, lengths: Tensor) -> Tuple[Tensor, Tensor]:
-        self.compression.start_batch(lengths)
+        device_padded = (
+            self.compression.after_projection and self.compression.execution_backend == "batched"
+            and len(self.compression.stages) == 1 and input.device.type != "mps" and input.size(1) > 0
+            and not self.compression.record_indices
+        )
+        self.compression.start_batch(lengths, device_padded=device_padded)
         valid = torch.arange(input.size(1), device=input.device)[None, :] < lengths[:, None]
         x = input.masked_fill(~valid[:, :, None], 0.0)
         if self.compression.after_projection:
             x, lengths = self.compression.at_layer(0, self.input_linear(x), lengths)
-            # Stride is one and Gate7 already recorded these lengths on the host.
-            encoder_lengths = list(self.compression.last_lengths["stages"][0]["output"])
+            # Stride is one, so use the output lengths already recorded by Gate7.
+            encoder_lengths = self.compression.last_lengths["stages"][0]["output"]
         else:
             x, lengths = self.compression.at_layer(0, x, lengths)
             x, lengths = self.time_reduction(self.input_linear(x), lengths)
             encoder_lengths = lengths.tolist()
         self.compression.last_lengths["encoder_input"] = encoder_lengths
         self.compression.last_lengths["stride"] = self.time_reduction_stride
-        for end, block in zip(self.block_ends, self.conformer_blocks):
-            x, lengths = block(x, lengths)
-            x, lengths = self.compression.at_layer(end, x, lengths)
+        if device_padded:
+            # One scalar read for the whole encoder, at the same point as
+            # torchaudio's padding mask. Trim before convolution/BatchNorm so
+            # unused capacity cannot alter batch statistics or CTC lengths.
+            width = int(lengths.max())
+            padding = torch.arange(width, device=x.device)[None, :] >= lengths[:, None]
+            x = x[:, :width].contiguous().transpose(0, 1)
+            for layer in self.conformer_blocks[0].conformer_layers:
+                x = layer(x, padding)
+            x = x.transpose(0, 1)
+        else:
+            for end, block in zip(self.block_ends, self.conformer_blocks):
+                x, lengths = block(x, lengths)
+                x, lengths = self.compression.at_layer(end, x, lengths)
         stages = self.compression.last_lengths["stages"]
         self.compression.last_lengths["output"] = (
-            list(stages[-1]["output"]) if stages and stages[-1]["after_layer"] > 0 else list(encoder_lengths)
+            stages[-1]["output"] if stages and stages[-1]["after_layer"] > 0 else encoder_lengths
         )
         return self.output_norm(self.output_linear(x)), lengths
 

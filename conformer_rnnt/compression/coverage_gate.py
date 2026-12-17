@@ -8,7 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from conformer_rnnt.compression.batched_cosine import frame_mask_from_cosine_distances
+from conformer_rnnt.compression.batched_cosine import extrema_capacity, frame_mask_from_cosine_distances
 from conformer_rnnt.compression.detectors import adjacent_cosine_distances
 
 
@@ -30,6 +30,56 @@ def coverage_anchors(centers: List[int], length: int) -> List[int]:
         # have center + 2 > right, and lie after the chosen anchor.
         i = bisect_right(centers, right - 2, index + 1)
     return anchors
+
+
+@torch.no_grad()
+def device_anchors(mask: Tensor, lengths: Tensor) -> Tensor:
+    """Exactly follow the greedy radius-3 cover of the radius-2 union on device.
+
+    After choosing frame p, the first outstanding target belongs to the
+    first candidate c >= p+2. Its left edge is max(p+4, c-2). Precompute the
+    next anchor for every p in parallel, then traverse from the virtual
+    anchor -4 by doubling the reachable prefix on each iteration.
+    """
+    batch, time = mask.shape
+    if not time:
+        return mask
+    pos = torch.arange(time, device=mask.device).expand(batch, time)
+    following = torch.where(mask, pos, time).flip(1).cummin(1).values.flip(1)
+    preceding = torch.where(mask, pos, -1).cummax(1).values
+    # Entries are indexed by the previous center. The last entry is an
+    # absorbing sentinel. Add the virtual start at the front temporarily.
+    previous = F.pad(pos, (1, 0), value=-4)
+    next_center = F.pad(following, (0, 1), value=time).gather(1, (previous + 2).clamp(0, time))
+    limit = torch.maximum(previous + 7, next_center + 1).clamp_max(time - 1)
+    done = (previous + 4 >= lengths[:, None]) | (next_center == time)
+    successor = preceding.gather(1, limit).masked_fill(done, time)
+    path = successor[:, :1]
+    jump = F.pad(successor[:, 1:], (0, 1), value=time)
+    # Two consecutive selected anchors differ by at least two frames.
+    while path.size(1) < (time + 1) // 2:
+        path = torch.cat((path, jump.gather(1, path)), dim=1)
+        jump = jump.gather(1, jump)
+    fixed = mask.new_zeros((batch, time + 1))
+    return fixed.scatter_(1, path, True)[:, :time]
+
+
+@torch.no_grad()
+def device_plan(distances: Tensor, lengths: Tensor, fraction: float):
+    """Pack cosine candidates and protect their exact greedy anchors on device."""
+    mask = frame_mask_from_cosine_distances(distances, lengths)
+    fixed = device_anchors(mask, lengths)
+    time = mask.size(1)
+    positions = torch.arange(time, device=mask.device).expand_as(mask)
+    packed = positions.masked_fill(~mask, time).sort(dim=1).values[:, :extrema_capacity(time)]
+    existing = packed < time
+    centers = packed.masked_fill(~existing, 0)
+    required = existing & fixed.gather(1, centers)
+    counts = mask.sum(1)
+    # Match Python's nonnegative int(count * fraction + 0.5), even at ties.
+    budget = (counts.double() * fraction + 0.5).long()
+    kept = torch.maximum(required.sum(1), budget)
+    return centers, existing, required, kept
 
 
 @torch.no_grad()

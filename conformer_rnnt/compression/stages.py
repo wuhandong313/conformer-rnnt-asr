@@ -157,6 +157,7 @@ class CompressionSchedule(torch.nn.Module):
         if execution_backend not in ("reference", "batched"):
             raise ValueError(f"Unknown compression execution backend: {execution_backend}")
         self._execution_backend = execution_backend
+        self.device_padded = False
         self.definitions = []
         modules = []
         for stage in normalize_compression_stages(stages, num_layers):
@@ -196,8 +197,9 @@ class CompressionSchedule(torch.nn.Module):
         """Backend chosen for all stages at construction time."""
         return self._execution_backend
 
-    def start_batch(self, lengths):
-        self.last_lengths = {"input": lengths.tolist(), "stages": []}
+    def start_batch(self, lengths, *, device_padded=False):
+        self.device_padded = device_padded
+        self.last_lengths = {"input": lengths if device_padded else lengths.tolist(), "stages": []}
         self.last_indices = [] if self.record_indices else None
 
     def at_layer(self, layer, frames, lengths):
@@ -206,16 +208,19 @@ class CompressionSchedule(torch.nn.Module):
         index = self._index[layer]
         module = self.stages[index]
         module.record_indices = self.record_indices
-        output, result = module(frames, lengths)
+        if self.device_padded:
+            output, result = module(frames, lengths, device_padded=True)
+        else:
+            output, result = module(frames, lengths)
         self.last_lengths["stages"].append({
             "after_layer": layer,
             "input_domain": self.definitions[index]["input_domain"],
-            "input": list(module.last_lengths["input"]),
-            "candidates": list(module.last_candidate_lengths),
-            "output": list(module.last_lengths["output"]),
+            "input": module.last_lengths["input"],
+            "candidates": module.last_candidate_lengths,
+            "output": module.last_lengths["output"],
         })
         if isinstance(module, (CoverageGate, ProjectedGate7)):
-            self.last_lengths["stages"][-1]["protected"] = list(module.last_anchor_lengths)
+            self.last_lengths["stages"][-1]["protected"] = module.last_anchor_lengths
         if self.record_indices:
             self.last_indices.append({"after_layer": layer, **module.last_indices})
         return output, result

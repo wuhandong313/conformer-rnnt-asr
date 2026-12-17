@@ -23,6 +23,17 @@ from conformer_rnnt.compression.feature_smoothing import (
 )
 
 
+def extrema_capacity(time: int) -> int:
+    """Upper bound on the number of distinct mapped extrema in T frames.
+
+    A valley at i rules out a center at i+1 (neither a valley there nor a
+    peak at i is possible). A peak at i-1 maps to i and cannot be followed
+    by a peak at i. Thus no three adjacent frames can all be selected.
+    The single fallback at frame zero also fits.
+    """
+    return time - time // 3
+
+
 def frame_mask_from_cosine_distances(
     distances: Tensor, lengths: Tensor, *, peaks_only: bool = False,
     return_center_types: bool = False,

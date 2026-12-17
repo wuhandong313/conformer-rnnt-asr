@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from conformer_rnnt.compression.coverage_gate import choose_centers, coverage_plan, pack_candidates
+from conformer_rnnt.compression.coverage_gate import choose_centers, coverage_plan, device_plan, pack_candidates
 from conformer_rnnt.compression.detectors import adjacent_cosine_distances
 
 
@@ -70,26 +70,36 @@ class ProjectedGate7(nn.Module):
         self.last_indices = None
         self.policy_log_prob: Optional[Tensor] = None
 
-    def forward(self, frames: Tensor, lengths: Tensor):
+    def forward(self, frames: Tensor, lengths: Tensor, *, device_padded: bool = False):
+        """The device path returns a padded bank for the encoder to trim once."""
         batch, time, width = frames.shape
-        sizes = lengths.tolist()
-        if len(sizes) != batch or any(n < 0 or n > time for n in sizes):
-            raise ValueError("Invalid projected frame lengths")
-        with torch.no_grad():
-            candidates, anchors, counts = coverage_plan(
-                adjacent_cosine_distances(frames), lengths, sizes, self.candidate_fraction,
-            )
-        self.last_candidate_lengths = [len(c) for c in candidates]
-        self.last_anchor_lengths = [len(a) for a in anchors]
-        self.last_lengths = dict(input=sizes, output=counts)
         self.last_indices = None
         self.policy_log_prob = None
-        result = lengths.new_tensor(counts)
-        max_count = max(counts, default=0)
-        if not max_count:
-            if self.record_indices:
-                self.last_indices = dict(centres=[[] for _ in sizes], retained=[[] for _ in sizes])
-            return frames[:, :0], result
+        distances = adjacent_cosine_distances(frames.detach())
+        if device_padded and time:
+            centers, existing, required, counts = device_plan(
+                distances, lengths, self.candidate_fraction,
+            )
+            self.last_candidate_lengths = existing.sum(1)
+            self.last_anchor_lengths = required.sum(1)
+            self.last_lengths = dict(input=lengths, output=counts)
+            result = counts.to(lengths.dtype)
+            max_count = centers.size(1)
+        else:
+            sizes = lengths.tolist()
+            if len(sizes) != batch or any(n < 0 or n > time for n in sizes):
+                raise ValueError("Invalid projected frame lengths")
+            candidates, anchors, counts = coverage_plan(distances, lengths, sizes, self.candidate_fraction)
+            self.last_candidate_lengths = [len(c) for c in candidates]
+            self.last_anchor_lengths = [len(a) for a in anchors]
+            self.last_lengths = dict(input=sizes, output=counts)
+            result = lengths.new_tensor(counts)
+            max_count = max(counts, default=0)
+            if not max_count:
+                if self.record_indices:
+                    self.last_indices = dict(centres=[[] for _ in sizes], retained=[[] for _ in sizes])
+                return frames[:, :0], result
+            centers, existing, required = pack_candidates(candidates, anchors, frames.device)
 
         valid = torch.arange(time, device=frames.device)[None, :] < lengths.to(frames.device)[:, None]
         frames = frames.masked_fill(~valid.unsqueeze(-1), 0)
@@ -98,8 +108,8 @@ class ProjectedGate7(nn.Module):
         else:
             padded = F.pad(frames, (0, 0, 3, 3))
             windows = padded.unfold(1, 7, 1).transpose(2, 3).reshape(batch, time, 7 * width)
-            hidden = self.shared(windows)
-        centers, existing, required = pack_candidates(candidates, anchors, frames.device)
+            # Metal linear kernels require a real buffer for overlapping windows.
+            hidden = self.shared(windows.contiguous() if frames.device.type == "mps" else windows)
         rows = torch.arange(batch, device=frames.device)[:, None]
         scores = self.score_head(hidden[rows, centers]).squeeze(-1)
         draws = result.to(frames.device) - required.sum(1)
@@ -110,6 +120,8 @@ class ProjectedGate7(nn.Module):
         selected = selected.bool()
         logits = self.weight_head(hidden).squeeze(-1)
         if self.record_indices:
+            if device_padded:
+                candidates = [row[keep].tolist() for row, keep in zip(centers, existing)]
             self.last_indices = dict(
                 centres=candidates,
                 retained=[row.nonzero().flatten().tolist() for row in selected],

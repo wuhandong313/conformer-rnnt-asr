@@ -84,6 +84,24 @@ The [early stopping recipe](../configs/server_word_960h_projected_gate7_h64_c75_
 
 There is no epoch or optimizer-step cap. Each validation measures mean per-utterance CTC loss on dev-clean and dev-other together. A decrease greater than 0.01 from the best qualifying loss resets patience. Training stops after 18 consecutive checks without such a decrease, or on non-finite validation loss. At 1,815 batches per full epoch, validation runs at batches 500, 1000 and 1500. Early stopping starts with the first validation in this continuation. Use the lowest validation-loss model for decoding and the last checkpoint for recovery.
 
+### Local Mel cache and batched Gate7
+
+The [cached BF16 continuation](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml) uses the same data, model weights, optimizer, batch budgets and early stopping rule. It resumes from the preceding validation checkpoint. Its output directory is separate. On a later restart, point `paths.from_checkpoint` at the cached run’s latest checkpoint.
+
+From the repository root, build the cache on the same node that will train the model. Set the directory to the same value in the preparation command and `data.word_mel_cache_dir`.
+
+```bash
+recipe=configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m scripts.data.cache_word_mel "$recipe" --cache-dir /tmp/whd-librispeech-960h-mel-v1 --workers 8
+python train.py "$recipe"
+```
+
+The seven splits need about 53 GiB of local scratch space. The builder reads source FLACs once, applies Mel extraction, piecewise log and global normalization, and stores contiguous BF16 frames in shards of up to 1,024 utterances. Each split also has a local copy of its verified word index. An interrupted build can be resumed with the same command. The builder verifies SHA-256 before reusing shards and publishes a completion marker per split. The manifest digest, statistics digest, transform version and Mel parameters identify each cache. The local scratch directory can disappear when the instance is replaced. Rebuild it before resuming. Original audio, indices and training checkpoints remain on persistent storage.
+
+Loaders memory-map these shards. SpecAugment stays random and is applied after padding. The storage precision matches the first autocast projection. For full-precision evaluation on original audio, use the uncached configuration with the new checkpoint. Cached inputs and stochastic training trajectories need not be bitwise identical across different precision or execution settings.
+
+For a single projected Gate7 stage, `model.compression.execution_backend: batched` computes the greedy coverage chain and candidate budget on the tensor device. The encoder reads one scalar to trim the padded Gate7 bank before convolution and normalization. Each attention layer uses a shape-derived upper bound on natural segments and assigns zero probability to empty slots. There is no per-layer host read of the segment count. The reference path remains available for tracing indices and for the Metal gate.
+
 ## Prepare Phone69 chapter labels
 
 The official audio archives contain English text, not the Phone69 references used in these experiments. The original `extract_ph.py` in the Emformer project distributed existing flat MFA-derived labels into chapter files; it did not generate new phonemes. Use the original labels, rather than substituting a new G2P or forced-alignment run.
