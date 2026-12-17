@@ -54,7 +54,22 @@ data:
 
 本地独立原始标签的上述四个子集也全部通过，dev-other 的 2864 句及 test-other 的 2939 句也符合词表。但服务器 dev-other/test-other 当前缺少 chapter `-ph` 标签，不能直接用于当前读取方式。
 
-2026-10-15 核验时，服务器 train-other-500 的旧 `-ph.trans.txt` 内容为 simple IPA。该子集没有原版 Phone69 文件。不要将其加入 phone69 训练列表。遇到这些 IPA 标签会报未知音素错误，不会自动混用。当前 460h 实验使用 clean-100 + clean-360。
+2026-10-15 核验时，train-other-500 的旧 `-ph.trans.txt` 使用 simple IPA。该子集没有原版 Phone69 文件。旧 IPA 标签不可加入固定 Phone69 训练。当前 460h 实验使用 clean-100 + clean-360。
+
+### train-other-500 的 MFA 强制对齐
+
+在独立的 MFA 3.3.10 环境中使用已校验的 `word_960h/train-other-500.jsonl`。工作目录的 `resources/` 需包含下列文件，哈希见脚本。
+
+- [美式英语 ARPA 声学模型](https://github.com/MontrealCorpusTools/mfa-models/releases/tag/acoustic-english_us_arpa-v3.0.0) 与[发音词典](https://github.com/MontrealCorpusTools/mfa-models/releases/tag/dictionary-english_us_arpa-v3.0.0)，分别为 `english_us_arpa.zip` 和 `english_us_arpa.dict`。
+- [LibriSpeech 词典](https://www.openslr.org/resources/11/librispeech-lexicon.txt) 保存为 `openslr11-lexicon.txt`，只补充前一份词典未覆盖的词。
+- [MFA ARPA G2P 模型](https://github.com/MontrealCorpusTools/mfa-models/releases/tag/g2p-english_us_arpa-v2.0.0) 保存为 `english_us_arpa_g2p.zip`，只给剩余词生成发音。英文中的撇号在对齐文本与词典中做相同转义，保持单词边界。
+
+```sh
+python scripts/data/align_phone69_500h.py --root /test21/librispeech \
+  --base /test21/librispeech/.mfa-phone69-500 --scratch /tmp/whd-mfa-phone69-500 --jobs 6
+```
+
+每个说话人的音频放在同一批次。脚本检查对齐后的英文和音素，对缺失或未通过检查的句子加宽搜索范围重试。重复运行会复用完整批次。发布前检查全部音频 ID 和固定词表，不覆盖已有不同内容的文件。仅在工作目录的 `progress.json` 显示 `ready` 后使用新标注。论文需区分本次生成的 MFA 转写和原始 460h 标注。
 
 ## 训练、评估和迁移
 
