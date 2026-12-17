@@ -58,6 +58,62 @@ class ValidationCheckpointTests(unittest.TestCase):
             self.assertTrue(Path(callback.last_model_path).is_file())
             self.assertIn("optimizer_states", checkpoint)
 
+    def test_bf16_continuation_stops_on_validation_plateau(self):
+        import yaml
+
+        class TinyModel(LightningModule):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(1.0))
+
+            def training_step(self, batch, batch_idx):
+                self.log("Losses/train_loss", self.weight.square(), batch_size=1)
+                return self.weight.square()
+
+            def validation_step(self, batch, batch_idx):
+                # A tiny change inside min_delta must not reset patience.
+                self.log("Losses/val_loss", 2.0 - 0.0001 * self.global_step, batch_size=1)
+
+            def configure_optimizers(self):
+                optimizer = torch.optim.Adam(self.parameters(), lr=0.001)
+                scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.99)
+                return {"optimizer": optimizer,
+                        "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+        cfg = yaml.safe_load(Path("configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_earlystop.yaml").read_text())
+        base = yaml.safe_load(Path("configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml").read_text())
+        self.assertEqual(cfg["model"], base["model"])
+        self.assertEqual(cfg["data"], base["data"])
+        self.assertEqual(cfg["trainer"], base["trainer"])
+        self.assertEqual(cfg["paths"]["from_checkpoint"], base["paths"]["exp_dir"] + "/checkpoints/last.ckpt")
+        self.assertNotEqual(cfg["paths"]["exp_dir"], base["paths"]["exp_dir"])
+        with tempfile.TemporaryDirectory() as directory, patch.dict("sys.modules", {"s3fs": None}):
+            for i, config in enumerate((base, cfg)):
+                config["paths"]["exp_dir"] = str(Path(directory) / str(i))
+                config["trainer"].update(accelerator="cpu", val_check_interval=2, log_every_n_steps=1)
+            base["training"]["epochs"] = 1
+            first = build_trainer(base)
+            train = DataLoader(TensorDataset(torch.ones(5)), batch_size=1)
+            val = DataLoader(TensorDataset(torch.ones(1)), batch_size=1)
+            first.fit(TinyModel(), train, val)
+            path = Path(base["paths"]["exp_dir"]) / "checkpoints/last.ckpt"
+            trainer = build_trainer(cfg)
+            self.assertEqual((trainer.max_epochs, trainer.max_steps), (-1, -1))
+            stop = next(c for c in trainer.callbacks if isinstance(c, EarlyStopping))
+            self.assertEqual((stop.monitor, stop.patience, abs(stop.min_delta)), ("Losses/val_loss", 18, 0.01))
+            self.assertTrue(stop.check_finite)
+            trainer.fit(TinyModel(), train, val, ckpt_path=str(path))
+            self.assertTrue(trainer.should_stop)
+            self.assertEqual(stop.wait_count, 18)
+            self.assertLess(trainer.current_epoch, 13)
+            self.assertGreater(trainer.global_step, 4)
+            state = next(iter(trainer.optimizers[0].state.values()))
+            self.assertEqual(int(state["step"]), trainer.global_step)
+            self.assertEqual(trainer.lr_scheduler_configs[0].scheduler.last_epoch, trainer.global_step)
+            last = Path(cfg["paths"]["exp_dir"]) / "checkpoints/last.ckpt"
+            self.assertTrue(last.is_file())
+            self.assertTrue(path.is_file())
+
     def test_epoch_boundary_resume_with_larger_batches(self):
         """Native loop state resumes the next epoch with optimizer momentum."""
         from pytorch_lightning import Trainer

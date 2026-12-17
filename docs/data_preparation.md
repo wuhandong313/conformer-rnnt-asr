@@ -78,6 +78,12 @@ Gate7 applies its shared seven-frame linear weights as a temporal convolution in
 python train.py configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml
 ```
 
+### Continue BF16 training until validation loss plateaus
+
+The [early stopping recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_earlystop.yaml) resumes the BF16 run from its validation `checkpoints/last.ckpt` and writes to a separate directory. The checkpoint restores the model, Adam state, warmup scheduler and step counters. A restart during an epoch can change the shuffled batch order. When restarting this continuation again, set `paths.from_checkpoint` to its own latest checkpoint to restore early stopping progress too.
+
+There is no epoch or optimizer-step cap. Each validation measures mean per-utterance CTC loss on dev-clean and dev-other together. A decrease greater than 0.01 from the best qualifying loss resets patience. Training stops after 18 consecutive checks without such a decrease, or on non-finite validation loss. At 1,815 batches per full epoch, validation runs at batches 500, 1000 and 1500. Early stopping starts with the first validation in this continuation. Use the lowest validation-loss model for decoding and the last checkpoint for recovery.
+
 ## Prepare Phone69 chapter labels
 
 The official audio archives contain English text, not the Phone69 references used in these experiments. The original `extract_ph.py` in the Emformer project distributed existing flat MFA-derived labels into chapter files; it did not generate new phonemes. Use the original labels, rather than substituting a new G2P or forced-alignment run.

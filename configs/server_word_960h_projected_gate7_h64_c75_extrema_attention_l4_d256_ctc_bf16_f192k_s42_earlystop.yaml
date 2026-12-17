@@ -1,0 +1,95 @@
+# Continue the BF16 run with its optimizer and scheduler. No fixed training limit.
+paths:
+  dataset_path: /test21/librispeech
+  global_stats_path: /test21/librispeech/global_stats.json
+  exp_dir: /test21/conformer-rnnt-asr/exp_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_earlystop
+  from_checkpoint: /test21/conformer-rnnt-asr/exp_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50/checkpoints/last.ckpt
+tokenizer:
+  type: word_bpe
+  model_path: assets/tokenizers/spm_bpe_4000_word_960h.model
+model:
+  decoder: ctc
+  sequence_mode: offline
+  input_dim: 80
+  encoding_dim: 256
+  num_symbols: 4000
+  time_reduction_input_dim: 256
+  time_reduction_stride: 1
+  num_heads: 8
+  ffn_dim: 1024
+  num_layers: 4
+  depthwise_conv_kernel_size: 31
+  dropout: 0.1
+  segment_attention:
+    method: extrema
+  compression:
+    stages:
+      - after_layer: 0
+        placement: after_projection
+        detector:
+          type: cosine_diff
+        window_size: 7
+        mixer:
+          type: dual_head_gate7
+          hidden_dim: 64
+          head_dim: 16
+          candidate_fraction: 0.75  # fraction of extrema, subject to coverage anchors
+training:
+  learning_rate: 0.0005
+  adam_betas:
+  - 0.9
+  - 0.999
+  adam_eps: 1.0e-08
+  warmup_steps: 1250
+  gradient_clip_val: 5.0
+  epochs: -1
+  max_steps: -1
+  early_stopping:
+    monitor: Losses/val_loss
+    min_delta: 0.01
+    patience: 18  # three validation checks per complete epoch
+data:
+  sample_rate: 16000
+  n_fft: 400
+  n_mels: 80
+  hop_length: 160
+  spec_augment:
+    freq_mask_param: 27
+    time_mask_param: 100
+    time_mask_prob: 0.2
+  transcript_suffix: ""
+  word_manifest_dir: word_960h
+  strip_spaces: false
+  max_token_limit: 20000  # BPE targets
+  max_padded_frames: 192000  # batch size times longest Mel length
+  num_workers: 12
+  prefetch_factor: 2
+  train_subset:
+  - train-clean-100
+  - train-clean-360
+  - train-other-500
+  val_subset: [dev-clean, dev-other]
+  test_subset: test-other
+trainer:
+  accelerator: cuda
+  strategy: auto
+  devices: 1
+  num_nodes: 1
+  log_every_n_steps: 5
+  val_check_interval: 500
+  num_sanity_val_steps: 0
+  fast_dev_run: false
+  precision: bf16-mixed
+  matmul_precision: high
+  accumulate_grad_batches: 1
+  checkpoint:
+    save_top_k: 2
+    save_weights_only: false
+    save_last: true
+    save_on_validation_end: true
+    val_checkpoint_interval: 500
+    train_checkpoint_interval: 125
+decoding:
+  beam_width: 0  # CTC greedy best path, no language model
+debug: false
+seed: 42
