@@ -114,6 +114,30 @@ class ValidationCheckpointTests(unittest.TestCase):
             self.assertTrue(last.is_file())
             self.assertTrue(path.is_file())
 
+    def test_cached_resume_keeps_patience_and_applies_new_threshold(self):
+        import yaml
+
+        cfg = yaml.safe_load(Path("configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml").read_text())
+        paths = cfg["paths"]
+        self.assertEqual(paths["from_checkpoint"], paths["exp_dir"] + "/checkpoints/last.ckpt")
+        with patch("train.Trainer") as trainer:
+            build_trainer(cfg)
+        kwargs = trainer.call_args.kwargs
+        self.assertEqual((kwargs["max_epochs"], kwargs["max_steps"]), (-1, -1))
+        callbacks = kwargs["callbacks"]
+        stop = next(c for c in callbacks if isinstance(c, EarlyStopping))
+        old = EarlyStopping("Losses/val_loss", min_delta=0.01, patience=18)
+        old.best_score = torch.tensor(31.60)
+        old.wait_count = 2
+        stop.load_state_dict(old.state_dict())
+        self.assertEqual((stop.monitor, stop.patience, abs(stop.min_delta)), ("Losses/val_loss", 18, 0.1))
+        stop._evaluate_stopping_criteria(torch.tensor(31.55))
+        self.assertEqual(stop.wait_count, 3)
+        stop._evaluate_stopping_criteria(torch.tensor(31.49))
+        self.assertEqual(stop.wait_count, 0)
+        val = next(c for c in callbacks if isinstance(c, ModelCheckpoint) and c.monitor == stop.monitor)
+        self.assertEqual((val.save_top_k, val.save_last), (2, True))
+
     def test_epoch_boundary_resume_with_larger_batches(self):
         """Native loop state resumes the next epoch with optimizer momentum."""
         from pytorch_lightning import Trainer

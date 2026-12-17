@@ -3,7 +3,7 @@ paths:
   dataset_path: /test21/librispeech
   global_stats_path: /test21/librispeech/global_stats.json
   exp_dir: /test21/conformer-rnnt-asr/exp_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop
-  from_checkpoint: /test21/conformer-rnnt-asr/exp_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_earlystop/checkpoints/last.ckpt
+  from_checkpoint: /test21/conformer-rnnt-asr/exp_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop/checkpoints/last.ckpt
 tokenizer:
   type: word_bpe
   model_path: assets/tokenizers/spm_bpe_4000_word_960h.model
@@ -47,7 +47,7 @@ training:
   max_steps: -1
   early_stopping:
     monitor: Losses/val_loss
-    min_delta: 0.01
+    min_delta: 0.1
     patience: 18  # three validation checks per complete epoch
 data:
   sample_rate: 16000

@@ -163,6 +163,13 @@ def main(config_path: str) -> None:
         config["training"].get("epochs", 120),
     )
 
+    for callback in trainer.callbacks:
+        if isinstance(callback, EarlyStopping):
+            logging.info(
+                "Early stopping monitor=%s min_delta=%g patience=%d checks",
+                callback.monitor, abs(callback.min_delta), callback.patience,
+            )
+
     # 7. Train
     ckpt_path = config.get("paths", {}).get("from_checkpoint", None)
     if not ckpt_path and config["paths"].get("initial_weights"):

@@ -86,7 +86,7 @@ There is no epoch or optimizer-step cap. Each validation measures mean per-utter
 
 ### Local Mel cache and batched Gate7
 
-The [cached BF16 continuation](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml) uses the same data, model weights, optimizer, batch budgets and early stopping rule. It resumes from the preceding validation checkpoint. Its output directory is separate. On a later restart, point `paths.from_checkpoint` at the cached run’s latest checkpoint.
+The [cached BF16 continuation](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml) uses the same data, model weights, optimizer, batch budgets and early stopping rule. The cached run now resumes from its own `checkpoints/last.ckpt` so the early stopping counter and top two validation checkpoints carry over. Its `min_delta` is 0.1. A drop greater than 0.1 from the best qualifying validation loss resets the 18-check counter. Checkpoint ranking still uses the raw validation loss. For a first migration to a new cache run, set `paths.from_checkpoint` to the preceding run’s latest checkpoint.
 
 From the repository root, build the cache on the same node that will train the model. Set the directory to the same value in the preparation command and `data.word_mel_cache_dir`.
 
