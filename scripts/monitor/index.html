@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>训练进度 · LibriSpeech 960h</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#162536;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:25px 30px 35px}header,.row,.tools,.stat,.legend,.status,.gpu,.metric,.actions{display:flex;align-items:center;gap:12px}header,.row,.stat,.tools{justify-content:space-between}header{margin-bottom:20px}
+.mark{background:#132e3b;color:#7aebcb;border-radius:13px;display:grid;place-items:center;height:46px;width:46px}h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:.5px;font-weight:680}h2{font-size:18px;line-height:1.4}small,.sub,.legend,.status,footer{font-size:12px;color:#607385}small{display:block}
+button,select{font:inherit;color:inherit;cursor:pointer}button{border:1px solid #d7e0e7;background:white;padding:7px 12px;border-radius:8px;font-size:13px;display:inline-flex;align-items:center;gap:7px}button:disabled{opacity:.6}button:hover{background:#e8f4f1}button:focus-visible,summary:focus-visible,svg:focus-visible{outline:2px solid #3172cf}
+.status{gap:7px}.dot{display:inline-block;flex:none;width:8px;height:8px;background:var(--accent,#a6b4c2);border-radius:50%}.live .dot,.training .dot{background:#0a996d;box-shadow:0 0 0 3px #e0f5ea}
+#notice{padding:12px 16px;background:#fff5df;color:#87550a;border-radius:10px;margin-bottom:15px;font-size:13px}#notice[hidden]{display:none}
+.gpu{background:#142f3e;color:#fff;border-radius:15px;padding:17px 23px;display:grid;grid-template-columns:1.25fr 1fr 1.36fr 1fr;gap:25px;margin-bottom:16px}.gpu small{color:#b3c7d4}.gpu b{font-size:18px;font-weight:590}.gpu .metric{gap:10px}.gpu .label{font-size:15px}.gpu svg{color:#85e6cf;flex-shrink:0}.gpu .track{height:5px;background:#375463;flex:1}.gpu .track i{background:#6ee1c1}
+#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}.box{background:white;border-radius:16px;border:1px solid #dee6eb;box-shadow:0 2px 3px #24394c03;padding:20px 23px;min-width:0}
+.badge{font-size:12px;border-radius:12px;padding:3px 10px;background:#edf2f6;color:#506778;white-space:nowrap}.badge.training{background:#e2f6ef;color:#087554}.badge.validating{background:#e7effd;color:#2855bc}.badge.error,.badge.stalled,.badge.missing{background:#fff1df;color:#965010}
+.accent{color:var(--accent)}.progress{padding:17px 0 16px}.progress strong{font-size:21px;font-weight:640}.track{background:#ecf1f4;border-radius:9px;overflow:hidden;height:7px}.track i{display:block;height:100%;background:var(--accent);border-radius:inherit;transition:width .4s}.progress .track{margin:7px 0}.data{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px}.data b{display:block;font-size:22px;letter-spacing:-.35px;font-weight:620}.data b span,.progress span{font-size:12px;color:#768594;font-weight:450;letter-spacing:0}.spark{width:100%;height:32px}.train{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:20px;border-top:1px solid #edf1f3;padding-top:13px;margin-top:14px}.train b{font-size:15px;font-weight:580}
+details{border-top:1px solid #edf1f3;margin-top:12px;padding-top:10px;font-size:12px;color:#566e80}summary{cursor:pointer}code{display:block;color:#405769;overflow-wrap:anywhere;margin:2px 0 7px;font:11px/1.5 ui-monospace,monospace;user-select:all}details div{margin-top:10px}
+.switch{display:flex;gap:2px;padding:3px;background:#eff3f6;border-radius:9px}.switch button{background:none;border:0;color:#53677b;font-size:12px;padding:6px 12px}.switch button[aria-pressed="true"]{color:#162536;font-weight:600;background:white;box-shadow:0 1px 4px #132c411d;border-radius:7px}
+.legend{gap:18px;flex-wrap:wrap;margin:13px 0 2px}.legend span{display:inline-flex;gap:6px;align-items:center}#chart{position:relative;margin-top:4px;min-height:232px}#chart svg{display:block;overflow:visible;touch-action:pan-y}#tip{position:absolute;padding:10px 13px;border-radius:9px;background:#162d3ef5;color:#fff;font-size:12px;box-shadow:0 5px 16px #162d3e27;pointer-events:none;min-width:156px;line-height:1.9}.tipline{display:flex;align-items:center;gap:6px}.tipline b{margin-left:auto}
+#compare{border-top:1px solid #e5ecf1;padding-top:12px;font-size:13px;color:#536778}#compare strong{color:#162536}footer{margin:14px 1px 0}.empty{padding:62px 12px;text-align:center;color:#758798}.muted{color:#617488;font-size:12px}.stale .track i{background:#a9b9c6}.stale .badge{color:#606e7d;background:#edf1f4}
+@media(max-width:850px){main{padding:20px 16px}.box{padding:17px}.gpu{grid-template-columns:1fr 1fr;gap:13px 25px}.data b{font-size:19px}.tools{flex-wrap:wrap}}
+@media(max-width:680px){#cards{grid-template-columns:1fr}header{align-items:flex-start;flex-wrap:wrap}.actions{width:100%;justify-content:space-between}h1{font-size:21px}.gpu{padding:14px;gap:12px}.gpu b{font-size:16px}.gpu .label{font-size:13px}.gpu svg{display:none}.gpu .metric{gap:4px;flex-wrap:wrap}.gpu .track{min-width:38px}.switch{width:100%}.switch button{flex:1;justify-content:center;padding:6px}.legend{gap:12px}.row{gap:6px}.progress strong{font-size:20px}.box{border-radius:13px}footer{line-height:1.8}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="metric">
+<div class="mark"><svg width="29" height="29" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M3 12v4M8 7v14M14 3v22M20 9v10M25 12v4"/></svg></div>
+<div><h1>训练进度</h1><small>LibriSpeech 960h　/　Conformer · CTC</small></div>
+</div>
+<div class="actions"><div class="status" id="live" role="status"><i class="dot"></i><span id="sync">正在连接…</span></div><button id="refresh"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 18 18"><path d="M15.5 6A7 7 0 1 0 16 11M16 1v5H11"/></svg>刷新</button></div>
+</header>
+<div id="notice" hidden></div>
+<section class="gpu" id="gpu" aria-label="训练设备"></section>
+<div id="cards"><section class="box empty">正在读取训练日志…</section><section class="box empty">正在读取验证记录…</section></div>
+<section class="box">
+<div class="tools"><div><h2>验证损失</h2><small>dev-clean + dev-other · 按全局步数对齐，越低越好</small></div>
+<div class="switch" aria-label="图表范围"><button data-mode="all" aria-pressed="true">全部</button><button data-mode="recent" aria-pressed="false">最近 10 次</button><button data-mode="paired" aria-pressed="false">相同步数</button></div></div>
+<div class="legend" id="legend"></div><div id="chart"></div><div id="compare"></div>
+</section>
+<footer>每 10 秒采样 · 速度按最近 60 秒日志估算 · 进度条表示当前轮 · 早停按验证损失判断，无固定轮数上限</footer>
+</main>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), colors=['#396ae0','#008875','#cb7333'];
+const esc=x=>String(x??'—').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+const fmt=(n,d=0)=>Number.isFinite(n)?n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';
+const pct=n=>Math.min(100,Math.max(0,n||0));
+const track=n=>'<div class="track"><i style="width:'+pct(n)+'%"></i></div>';
+const dot=c=>'<i class="dot" style="--accent:'+c+'"></i>';
+const metric=(label,v,unit='',note='')=>'<div><small>'+label+'</small><b>'+v+' <span>'+unit+'</span></b><small>'+note+'</small></div>';
+const states={training:'训练中',validating:'验证中',stopped:'已停止',done:'已结束',starting:'启动中',stalled:'日志停滞',missing:'暂无日志',error:'进程报错'};
+let data,mode='all',stamp=0,offline=false,busy=false,started=Date.now(),timer,hover=null;
+function spark(rows,c){
+ if(rows.length<2)return '';
+ const a=rows.map((r,i)=>{const w=rows.slice(Math.max(0,i-4),i+1);return w.reduce((t,j)=>t+j[1],0)/w.length});
+ const min=Math.min(...a),range=Math.max(...a)-min||1;
+ const line=a.map((v,i)=>(i*300/(a.length-1)).toFixed(1)+','+(30-(v-min)*26/range).toFixed(1)).join(' ');
+ return '<svg viewBox="0 0 300 34" preserveAspectRatio="none" class="spark" aria-label="训练损失最近 5 个日志点滑动平均"><polygon fill="'+c+'" opacity=".08" points="0,34 '+line+' 300,34"/><polyline fill="none" stroke="'+c+'" stroke-width="1.65" vector-effect="non-scaling-stroke" points="'+line+'"/></svg>'
+}
+function card(r,i,open){
+ const c=colors[i],count=r.val.length,last=r.val[count-1],ratio=r.total?100*r.batch/r.total:0;
+ const speed=r.speed,eta=speed>0&&r.total?Math.ceil((r.total-r.batch)/speed):null;
+ const wait=Number.isFinite(r.wait)?r.wait+' / '+r.patience:'—';
+ const train=r.train.slice(-5),avg=train.length?train.reduce((a,b)=>a+b[1],0)/train.length:null;
+ const etaText=eta===null?'':Math.floor(eta/60)+' 分 '+String(eta%60).padStart(2,'0')+' 秒';
+ return '<article class="box" style="--accent:'+c+'"><div class="row"><div><h2 class="accent">'+esc(r.name)+'</h2><small>4 层 · 256 维 · RoPE　 PID '+esc(r.pid)+'</small></div><span class="badge '+esc(r.state)+'">'+(states[r.state]||'未知')+'</span></div>'+
+ '<div class="progress"><div class="stat"><strong>第 '+fmt(r.epoch)+' 轮</strong><b>'+ (r.total?fmt(ratio,1)+'%':'—')+'</b></div>'+track(ratio)+'<div class="stat"><span>'+fmt(r.batch)+' / '+fmt(r.total)+' 批</span><span>全局步数 '+fmt(r.step)+'</span></div></div>'+
+ '<div class="data">'+metric('训练速度',fmt(speed,2),'步/秒',etaText?'本轮剩 '+etaText:'')+metric('最新验证',fmt(last?.[1],2),'',last?'第 '+fmt(last[0])+' 步':'等待验证')+metric('最佳验证',fmt(r.best?.[1],2),'',r.best?'第 '+fmt(r.best[0])+' 步':'等待验证')+'</div>'+
+ '<div class="train"><div><small>训练损失 · 5 点均值</small><b>'+fmt(avg,2)+'</b></div>'+spark(r.train,c)+'</div>'+
+ '<div class="stat muted"><span>早停计数 <b>'+wait+'</b></span><span>最小降幅 '+esc(r.delta)+' · 已验证 '+count+' 次</span></div>'+
+ '<details '+(open?'open':'')+'><summary>配置与最佳检查点</summary><div>训练配置<code>'+esc(r.config)+'</code>最佳检查点<code>'+esc(r.checkpoint||'暂无已保存的最佳权重')+'</code>服务器日志距采样 '+fmt(r.log_age)+' 秒</div></details></article>'
+}
+function render(){
+ const g=data.gpu,rs=data.runs,active=rs.filter(r=>['training','validating'].includes(r.state)).length;
+ $('#gpu').innerHTML='<div class="metric"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="6" width="20" height="20" rx="4"/><rect x="11" y="11" width="10" height="10" rx="1"/><path d="M11 2v4m5-4v4m5-4v4M11 26v4m5-4v4m5-4v4M2 11h4m-4 5h4m-4 5h4m20-10h4m-4 5h4m-4 5h4"/></svg><div><small>训练设备</small><b class="label">'+esc(g?.name?.replace('NVIDIA ','')||'暂无 GPU 读数')+'</b></div></div>'+
+ '<div><small>GPU 利用率 · 瞬时</small><div class="metric"><b>'+fmt(g?.usage)+'%</b>'+track(g?.usage)+'</div></div><div><small>显存占用 · GiB</small><div class="metric"><b>'+fmt(g?.used/1024,1)+' / '+fmt(g?.total/1024)+'</b>'+track(g?100*g.used/g.total:0)+'</div></div><div><small>运行任务</small><b>'+active+' / '+rs.length+'</b></div>';
+ const open=[...document.querySelectorAll('details')].map(x=>x.open);
+ $('#cards').innerHTML=rs.map((r,i)=>card(r,i,open[i])).join('');
+ $('#legend').innerHTML=rs.map((r,i)=>'<span>'+dot(colors[i])+esc(r.name)+'</span>').join('');
+ draw();
+}
+function draw(){
+ if(!data)return;
+ const runs=data.runs,box=$('#chart'),width=Math.max(250,box.clientWidth),h=242,L=38,R=18,T=16,B=34,W=width-L-R,H=h-T-B;
+ const common=runs[0].val.map(p=>p[0]).filter(s=>runs.every(r=>r.val.some(p=>p[0]===s)));
+ const aligned=common[common.length-1];
+ if(aligned && runs.length===2){
+  const [a,b]=runs.map(r=>r.val.find(p=>p[0]===aligned)[1]);
+  const diff=a>0?100*(a-b)/a:0;
+  $('#compare').innerHTML='最近共同验证点　<strong>第 '+fmt(aligned)+' 步</strong>　'+runs.map((r,i)=>esc(r.name)+' <strong>'+fmt(i?b:a,2)+'</strong>').join('　')+'　'+esc(runs[1].name.split(' ')[0])+' '+(a===b?'持平':(diff>0?'低 ':'高 ')+fmt(Math.abs(diff),2)+'%');
+ }else $('#compare').textContent='等待两个实验在相同步数完成验证';
+ const series=runs.map(r=>mode==='paired'?r.val.filter(p=>common.includes(p[0])):mode==='recent'?r.val.slice(-10):r.val);
+ const flat=series.flat(),steps=[...new Set(flat.map(p=>p[0]))].sort((a,b)=>a-b);
+ if(!flat.length){box.innerHTML='<div class="empty">暂时没有可比较的验证记录</div>';return}
+ const first=steps[0],last=steps[steps.length-1],min=first===last?Math.max(0,first-500):first,max=first===last?last+500:last;
+ const low=Math.min(...flat.map(p=>p[1])),high=Math.max(...flat.map(p=>p[1])),margin=Math.max((high-low)*.08,0.3);
+ const bottom=Math.max(0,low-margin),top=high+margin;
+ const X=v=>L+(v-min)*W/(max-min),Y=v=>T+H-(v-bottom)*H/(top-bottom);
+ let html='<svg role="img" tabindex="0" aria-label="横轴为更新步数，纵轴为验证损失。左右键浏览各点。" width="'+width+'" height="'+h+'" viewBox="0 0 '+width+' '+h+'" style="cursor:crosshair">';
+ for(let i=0;i<=4;i++){
+  const v=bottom+(top-bottom)*i/4,y=Y(v);
+  html+='<path d="M'+L+' '+y+'h'+W+'" stroke="#e8edf2"/><text x="'+(L-8)+'" y="'+(y+4)+'" text-anchor="end" fill="#758594" font-size="11">'+fmt(v,high-low<12?1:0)+'</text>';
+ }
+ const ticks=Math.min(steps.length,Math.max(2,Math.floor(W/114)+1));
+ for(let i=0;i<ticks;i++){
+  const s=steps[ticks===1?0:Math.round(i*(steps.length-1)/(ticks-1))];
+  html+='<text x="'+X(s)+'" y="'+(h-8)+'" text-anchor="'+(ticks>1&&i===ticks-1?'end':i===0&&ticks>1?'start':'middle')+'" fill="#728395" font-size="11">'+fmt(s)+'</text>'
+ }
+ for(const [i,points] of series.entries()){
+  const c=colors[i];
+  html+='<polyline fill="none" stroke="'+c+'" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="'+points.map(p=>X(p[0])+','+Y(p[1])).join(' ')+'"/>';
+  for(const [j,p] of points.entries()){
+   if(points.length>60&&j!==points.length-1)continue;
+   html+='<circle cx="'+X(p[0])+'" cy="'+Y(p[1])+'" r="'+(j===points.length-1?4.5:2.6)+'" fill="'+c+'" stroke="white" stroke-width="1.2"/>';
+  }
+ }
+ box.innerHTML=html+'<g id="cursor"></g></svg><div id="tip" hidden></div>';
+ const svg=box.querySelector('svg'),tip=$('#tip');
+ function show(s){
+  hover=s;tip.hidden=false;
+  const x=X(s);
+  let cursor='<path d="M'+x+' '+T+'v'+H+'" stroke="#8193a3" stroke-dasharray="4 4"/>';
+  tip.innerHTML='<b>第 '+fmt(s)+' 步</b>'+series.map((ps,i)=>{
+   const p=ps.find(t=>t[0]===s);
+   if(p)cursor+='<circle cx="'+x+'" cy="'+Y(p[1])+'" r="5" fill="'+colors[i]+'" stroke="white" stroke-width="2"/>';
+   return '<div class="tipline">'+dot(colors[i])+esc(runs[i].name.split(' ')[0])+'<b>'+fmt(p?.[1],3)+'</b></div>'
+  }).join('');
+  $('#cursor').innerHTML=cursor;
+  tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,x<width*.55?x+10:x-tip.offsetWidth-10))+'px';
+  tip.style.top='20px';
+ }
+ function clear(){hover=null;tip.hidden=true;$('#cursor').innerHTML=''}
+ svg.onpointermove=e=>{const pos=e.clientX-svg.getBoundingClientRect().left;show(steps.reduce((a,b)=>Math.abs(X(a)-pos)<Math.abs(X(b)-pos)?a:b))};
+ svg.onpointerleave=clear;svg.onblur=clear;
+ svg.onkeydown=e=>{if(e.key==='Escape')clear();if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();show(steps[Math.max(0,Math.min(steps.length-1,hover===null?steps.length-1:steps.indexOf(hover)+(e.key==='ArrowRight'?1:-1)))])};
+ if(steps.includes(hover))show(hover);
+}
+function status(){
+ const age=stamp?Math.max(0,Math.round((Date.now()-stamp)/1000)):null,stale=offline||age>30;
+ const time=stamp?new Date(stamp).toLocaleTimeString('zh-CN',{hour12:false}):'';
+ $('#live').classList.toggle('live',!!data&&!stale);
+ $('main').classList.toggle('stale',stale);
+ $('#sync').textContent=!data?(offline?'连接中断':'正在连接…'):(stale?'上次更新 ':'实时 · ')+time;
+ const message=stale?'连接延迟，'+(data?'以下是 '+fmt(age)+' 秒前的快照。':'暂无数据。')+'正在自动重连，请保持家中 Mac 和 ZeroTier 在线。':!data&&Date.now()-started>17000?'正在等待训练服务器的首个采样…':'';
+ $('#notice').hidden=!message;$('#notice').textContent=message;
+}
+async function poll(){
+ if(busy)return;
+ clearTimeout(timer);busy=true;$('#refresh').disabled=true;
+ try{
+  const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(!r.ok)throw Error();
+  const payload=await r.json();
+  if(payload.snapshot?.runs?.length){
+   const next=payload.snapshot;
+   stamp=Date.now()-1000*payload.age;
+   if(data?.sampled!==next.sampled){data=next;render()}
+   try{localStorage.setItem('asr.snapshot',JSON.stringify({data,stamp}))}catch{}
+   offline=false;
+  }else offline=!!data||Date.now()-started>40000;
+ }catch{offline=true}
+ finally{busy=false;$('#refresh').disabled=false;status();timer=setTimeout(poll,!data||offline?4000:10000)}
+}
+document.querySelectorAll('[data-mode]').forEach(btn=>btn.onclick=()=>{
+ hover=null;mode=btn.dataset.mode;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));draw()
+});
+$('#refresh').onclick=poll;window.addEventListener('resize',draw);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+try{const saved=JSON.parse(localStorage.getItem('asr.snapshot'));if(saved?.data){data=saved.data;stamp=saved.stamp;offline=true;render()}}catch{}
+setInterval(status,1000);status();poll();
+</script>
+</body>
+</html>
