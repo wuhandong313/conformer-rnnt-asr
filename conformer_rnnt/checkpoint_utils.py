@@ -60,8 +60,19 @@ def initialize_phone69_weights(model, initial):
         checkpoint = torch.load(stream, map_location="cpu", weights_only=False)
     model.validate_tokenizer_checkpoint(checkpoint)
     expected = dict(model.offline_native_definition or {})
-    expected.pop("segment_attention", None)
+    segment = expected.pop("segment_attention", {})
     if not expected or expected != checkpoint.get("offline_native_definition"):
         raise ValueError("Initial weights must match the dense offline encoder and Gate configuration")
-    model.load_state_dict(checkpoint["state_dict"], strict=True)
-    return {"path": str(path), "sha256": digest.hexdigest(), "source_step": checkpoint["global_step"]}
+    state = checkpoint["state_dict"]
+    metadata = {"path": str(path), "sha256": digest.hexdigest(), "source_step": checkpoint["global_step"]}
+    if segment.get("method") == "peak_centers":
+        # Dense weights supply the entire backbone, including the L1 compressor.
+        # Only the per-layer peak selectors keep their seeded initialization.
+        fresh = {name: value for name, value in model.state_dict().items()
+                 if ".self_attn.center_gate." in name}
+        if not fresh or fresh.keys() & state.keys():
+            raise ValueError("Expected new attention gates and a dense source without gate weights")
+        state.update(fresh)
+        metadata["new_center_gate_parameters"] = sum(value.numel() for value in fresh.values())
+    model.load_state_dict(state, strict=True)
+    return metadata

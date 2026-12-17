@@ -30,6 +30,7 @@ from scripts.evaluation.theoretical_phone69_macs import (
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "configs/server_phone69_460h_l1_gate7_extrema_attention_ft_s42_e20.yaml"
+PEAK_RECIPE = ROOT / "configs/server_phone69_460h_l1_gate7_c75_peak_centers_gate7kv_h64_c75_ft_s42_e20.yaml"
 
 
 def reference_cuts(x):
@@ -94,6 +95,46 @@ class TestSegmentAttention(unittest.TestCase):
             self.assertEqual(actual_grad[0].transpose(0, 1)[mask].count_nonzero(), 0)
         empty = x[:0]
         self.assertEqual(model(empty, empty, empty)[0].shape, empty.shape)
+
+    def test_peak_gates_start_from_dense_l1_and_receive_rnnt_gradients(self):
+        cfg = yaml.safe_load(PEAK_RECIPE.read_text())
+        old = yaml.safe_load(RECIPE.read_text())
+        self.assertEqual(cfg["paths"]["initial_weights"], old["paths"]["initial_weights"])
+        self.assertNotEqual(cfg["paths"]["exp_dir"], old["paths"]["exp_dir"])
+        self.assertEqual(cfg["model"]["compression"], old["model"]["compression"])
+        cfg["paths"]["global_stats_path"] = str(ROOT / "assets/statistics/global_stats.json")
+        dense_cfg = dict(cfg, model={k: v for k, v in cfg["model"].items() if k != "segment_attention"})
+        dense = LibriSpeechRNNTModule.from_config(dense_cfg)
+        module = LibriSpeechRNNTModule.from_config(cfg)
+        fresh = {k: v.clone() for k, v in module.state_dict().items() if ".self_attn.center_gate." in k}
+        ck = {"state_dict": dense.state_dict(), "global_step": 72680}
+        dense.on_save_checkpoint(ck)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dense.ckpt"
+
+            def initialize():
+                torch.save(ck, path)
+                return initialize_phone69_weights(
+                    module, {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+                )
+
+            self.assertEqual(initialize()["new_center_gate_parameters"], 584650)
+            torch.testing.assert_close(module.state_dict(), {**ck["state_dict"], **fresh}, rtol=0, atol=0)
+            # All original weights are still required, even with a valid digest.
+            del ck["state_dict"]["model.transcriber.input_linear.weight"]
+            with self.assertRaisesRegex(RuntimeError, "input_linear"):
+                initialize()
+        gates = [layer.self_attn.center_gate for block in module.model.transcriber.conformer_blocks
+                 for layer in block.conformer_layers]
+        self.assertEqual(len(set(gates)), 10)
+        self.assertEqual(len(module._gate_modules), 11)
+        batch = Batch(torch.randn(3, 420, 80), torch.tensor([420, 350, 310], dtype=torch.int32),
+                      torch.randint(0, 69, (3, 24), dtype=torch.int32), torch.tensor([24, 20, 18], dtype=torch.int32))
+        with patch.object(module, "log"):
+            module._step(batch, 0, "train").backward()
+        for gate in gates:
+            grad = gate.score_head[-1].weight.grad
+            self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
 
     def test_training_checkpoint_and_profile(self):
         import sys

@@ -52,7 +52,11 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
     model_cfg = config.get("model", {})
     compression = model_cfg.get("compression", {})
     filt = compression.get("filter", "none")
-    if "segment_attention" in model_cfg and "stages" not in compression:
+    if "stages" in compression and "center_gate" in model_cfg.get("segment_attention", {}):
+        gate = model_cfg["segment_attention"]["center_gate"]
+        layers = "-".join(f"l{s['after_layer']}" for s in compression["stages"])
+        filt = f"{layers}-peak-gate7kv-h{gate['hidden_dim']}-c{100 * gate['candidate_fraction']:g}"
+    elif "segment_attention" in model_cfg and "stages" not in compression:
         segment = model_cfg["segment_attention"]
         filt = f"stride{model_cfg.get('time_reduction_stride', 4)}-{segment['method']}"
         if "center_gate" in segment:
