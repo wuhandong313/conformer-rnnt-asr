@@ -1,27 +1,32 @@
 """Local dashboard and optional, client-certificate protected read-only relay."""
 
 import argparse
+import gzip
 import http.client
+import io
 import ipaddress
 import json
+import math
 import os
 import selectors
 import signal
+import socket
+import socketserver
 import ssl
 import subprocess
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_BYTES = 1024 * 1024
 
 
-class Feed:
-    """Share one JSON-lines reader across tabs. Let it go idle after the last viewer."""
+class SharedFeed:
+    """Share a reader across tabs. Keep the last good sample through reconnections."""
 
-    def __init__(self, command):
-        self.command = command
+    def __init__(self):
         self.lock = threading.Lock()
         self.reader = None
         self.latest = None
@@ -35,6 +40,20 @@ class Feed:
                 self.reader.start()
             return dict(snapshot=self.latest, age=round(now - self.received, 1) if self.latest else None)
 
+    def record(self, snapshot, age=0):
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("runs"), list):
+            raise ValueError("Invalid sample")
+        if not math.isfinite(age) or age < 0:
+            raise ValueError("Invalid age")
+        with self.lock:
+            self.latest, self.received = snapshot, time.monotonic() - age
+
+
+class Feed(SharedFeed):
+    def __init__(self, command):
+        super().__init__()
+        self.command = command
+
     def follow(self):
         while time.monotonic() - self.requested < 100:
             try:
@@ -47,11 +66,7 @@ class Feed:
                                 line = proc.stdout.readline(MAX_BYTES + 1)
                                 if not line or len(line) > MAX_BYTES:
                                     break
-                                snapshot = json.loads(line)
-                                if not isinstance(snapshot, dict) or not isinstance(snapshot.get("runs"), list):
-                                    break
-                                with self.lock:
-                                    self.latest, self.received = snapshot, time.monotonic()
+                                self.record(json.loads(line))
                     finally:
                         if proc.poll() is None:
                             os.killpg(proc.pid, signal.SIGTERM)
@@ -73,22 +88,43 @@ def tls_context(directory, server):
     return context
 
 
-class RemoteFeed:
+class RemoteFeed(SharedFeed):
     def __init__(self, host, port, identity):
+        super().__init__()
         self.host, self.port = host, port
         self.context = tls_context(identity, False)
+        # Keep the TLS ClientHello within a single small overlay packet.
+        self.context.set_ecdh_curve("prime256v1")
 
-    def read(self):
-        connection = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=7)
-        try:
-            connection.request("GET", "/api/status")
-            response = connection.getresponse()
-            if response.status != 200:
-                raise ValueError("Upstream unavailable")
-            data = response.read(MAX_BYTES + 1)
+    def fetch(self, connection):
+        connection.request("GET", "/api/status", headers={"Accept-Encoding": "gzip"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("Upstream unavailable")
+        data = response.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("Invalid response size")
+        if response.getheader("Content-Encoding") == "gzip":
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                data = stream.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
-                raise ValueError("Invalid response size")
-            return json.loads(data)
+                raise ValueError("Invalid uncompressed size")
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or not payload.get("snapshot"):
+            return False
+        self.record(payload["snapshot"], float(payload["age"]))
+        return True
+
+    def follow(self):
+        connection = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=12)
+        try:
+            while time.monotonic() - self.requested < 45:
+                try:
+                    ready = self.fetch(connection)
+                except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error, http.client.HTTPException):
+                    connection.close()
+                    ready = False
+                time.sleep(7 if ready else 2)
         finally:
             connection.close()
 
@@ -98,6 +134,11 @@ class DashboardServer(ThreadingHTTPServer):
         self.feed, self.peer, self.tls = feed, peer, tls
         super().__init__(address, Handler)
 
+    def server_bind(self):
+        # Skip reverse DNS for the literal addresses of private network interfaces.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def get_request(self):
         stream, addr = super().get_request()
         stream.settimeout(10)
@@ -105,7 +146,14 @@ class DashboardServer(ThreadingHTTPServer):
             if self.tls:
                 if addr[0] != self.peer:
                     raise ConnectionRefusedError()
+                # Overlay networks can advertise a much larger MTU than the link supports.
+                try:
+                    if stream.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG) > 1024:
+                        stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1024)
+                except OSError:
+                    pass
                 stream = self.tls.wrap_socket(stream, server_side=True)
+                stream.settimeout(25)
             return stream, addr
         except OSError:
             stream.close()
@@ -113,11 +161,16 @@ class DashboardServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt, *args):
         pass
 
     def send_content(self, body, kind, code=200):
         self.send_response(code)
+        if self.server.tls and self.headers.get("Accept-Encoding") == "gzip":
+            body = gzip.compress(body, compresslevel=2)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "

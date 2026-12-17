@@ -1,12 +1,13 @@
 """Local checks for the read-only training view."""
 
+import gzip
 import json
 import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 from tensorboard.compat.proto.event_pb2 import Event
@@ -14,10 +15,33 @@ from tensorboard.compat.proto.summary_pb2 import Summary
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
 
 from scripts.monitor.collect import Run, TRAINING, VALIDATION, recent_speed, validation_summary
-from scripts.monitor.serve import DashboardServer
+from scripts.monitor.serve import DashboardServer, RemoteFeed
 
 
 class MonitorTests(unittest.TestCase):
+    def test_bridge_keeps_last_sample_and_age_across_outages(self):
+        with patch("scripts.monitor.serve.tls_context"), patch("scripts.monitor.serve.time.monotonic") as clock:
+            reader = RemoteFeed("127.0.0.1", 48876, Path("."))
+            reader.reader = MagicMock()
+            conn = MagicMock()
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "gzip"
+            response.read.return_value = gzip.compress(b'{"snapshot":null,"age":null}')
+            self.assertFalse(reader.fetch(conn))
+            clock.return_value = 100
+            response.read.return_value = gzip.compress(b'{"snapshot":{"runs":[{"step":5}]},"age":2.5}')
+            self.assertTrue(reader.fetch(conn))
+            response.status = 503
+            with self.assertRaises(ValueError):
+                reader.fetch(conn)
+            clock.return_value = 136
+            self.assertEqual(reader.read(), dict(snapshot=dict(runs=[dict(step=5)]), age=38.5))
+            response.status = 200
+            response.read.return_value = gzip.compress(b'{"snapshot":{"runs":[{"step":6}]},"age":1.5}')
+            self.assertTrue(reader.fetch(conn))
+            self.assertEqual(reader.read()["age"], 1.5)
+
     def test_recent_rate_and_early_stopping(self):
         self.assertEqual(recent_speed([(1, 12, 5), (5, 96, 3), (105, 146, 2)]), 2)
         self.assertIsNone(recent_speed([]))
