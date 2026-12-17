@@ -5,25 +5,11 @@ from typing import List, Optional, Tuple
 
 import torch
 from torch import Tensor
-from torchaudio.models.conformer import ConformerLayer
 
 from conformer_rnnt.compression.stages import CompressionSchedule
 from conformer_rnnt.compression.segment_attention import SegmentAttention, segment_options
-from conformer_rnnt.encoder import TimeReduction, _make_conformer
+from conformer_rnnt.encoder import TimeReduction, _make_conformer, _rotary_layer
 from conformer_rnnt.position_encoding import MelRotaryPositions, make_position_encoding
-
-
-def _rotary_layer(layer: ConformerLayer, x: Tensor, padding: Tensor, rotary: MelRotaryPositions) -> Tensor:
-    """Follow ConformerLayer.forward with explicit batch coordinates for attention."""
-    x = x + 0.5 * layer.ffn1(x)
-    if layer.convolution_first:
-        x = layer._apply_convolution(x)
-    q = layer.self_attn_layer_norm(x)
-    attended, _ = layer.self_attn(q, q, q, key_padding_mask=padding, rotary=rotary)
-    x = x + layer.self_attn_dropout(attended)
-    if not layer.convolution_first:
-        x = layer._apply_convolution(x)
-    return layer.final_layer_norm(x + 0.5 * layer.ffn2(x))
 
 
 class StagedConformerEncoder(torch.nn.Module):

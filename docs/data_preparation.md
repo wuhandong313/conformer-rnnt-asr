@@ -80,7 +80,13 @@ The [Gate7 RoPE recipe](../configs/server_word_960h_projected_gate7_h64_c75_extr
 
 Gate7 passes the original index of each retained center to every attention layer. One index step is a 10 ms Mel hop. Each layer forms its own extrema segments. It rotates each projected query at its center index and each projected key at the arithmetic mean of the center indices in its segment, including fractional positions. The query–key dot product therefore depends on relative time. Values, segment length bias and CTC lengths are unchanged. The encoder applies no additive input positions in this mode.
 
-Use one projected Gate7 stage with segmented attention and an even head dimension. Use the same position mode for evaluation and resume. Checkpoints from the `none` and `sinusoidal` runs are incompatible with this recipe. For evaluation from original FLACs, omit `data.word_mel_cache_dir` while keeping `model.position_encoding: rope_mel`.
+For the Gate7 recipe use one projected Gate7 stage with segmented attention and an even head dimension. Use the same position mode for evaluation and resume. Checkpoints from the `none` and `sinusoidal` runs are incompatible with this recipe. For evaluation from original FLACs, omit `data.word_mel_cache_dir` while keeping `model.position_encoding: rope_mel`.
+
+### Fixed stride-4 baseline with full attention
+
+The [960h full-attention baseline](../configs/server_word_960h_stride4_full_attention_rope_mel_l4_d256_ctc_bf16_f192k_ssd_s42_earlystop.yaml) starts from scratch. Each 80-bin Mel frame projects to 64 channels. Stacking four consecutive projections gives 256 channels at ceil(T/4) steps. Zero padding completes the last stack. Its position is the mean index of the real frames in that stack. Each of the four layers uses the same Mel-time RoPE convention for all queries and keys. All valid steps supply keys and values, with no Gate7 or segment pooling. The model has 7,191,457 parameters.
+
+The data, BF16 training, batch limits, seed, early stopping and greedy CTC decoding match the projected Gate7 experiment. Comparing these two runs measures the combined effect of the front end and attention changes. To isolate pooling as in [Wu et al., Interspeech 2026, Tables 1–4](https://www.isca-archive.org/interspeech_2026/wu26k_interspeech.pdf#page=3), keep the same front end and vary only the attention mechanism.
 
 ### Larger batches with BF16 mixed precision
 

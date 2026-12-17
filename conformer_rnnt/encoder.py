@@ -16,10 +16,12 @@ from typing import List, Optional, Tuple
 
 import torch
 from torch import Tensor
+from torch.nn import functional as F
 from torchaudio.models import Conformer
+from torchaudio.models.conformer import ConformerLayer
 
 from conformer_rnnt.compression import DynamicCompression, NaturalPeakCompression
-from conformer_rnnt.position_encoding import make_position_encoding
+from conformer_rnnt.position_encoding import MelRotaryPositions, make_position_encoding
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -77,7 +79,7 @@ class ConformerEncoder(torch.nn.Module):
         num_layers_block1: Layers before compression. Default: 2.
         num_layers_block2: Layers after compression. Default: 8.
         dropout: Dropout probability. Default: 0.1.
-        position_encoding: Optional sinusoidal positions after offline time reduction.
+        position_encoding: Optional sinusoidal input positions or per-layer Mel-time RoPE.
         depthwise_conv_kernel_size: Depthwise conv kernel. Default: 31.
         compression_filter: ``"none"`` | ``"fir"`` | ``"savgol"`` |
             ``"savgol_hanning"`` | ``"hanning"`` | ``"naive"``.
@@ -118,7 +120,8 @@ class ConformerEncoder(torch.nn.Module):
             raise ValueError(f"Unknown sequence_mode: {sequence_mode}")
         if sequence_mode != "offline" and position_encoding != "none":
             raise ValueError("position_encoding requires an offline encoder")
-        self.position_encoding = make_position_encoding(position_encoding, dropout)
+        self.rotary_mel = position_encoding == "rope_mel"
+        self.position_encoding = None if self.rotary_mel else make_position_encoding(position_encoding, dropout)
         self.sequence_mode = sequence_mode
         if sequence_mode == "offline" and (
             right_context_length != 0 or compression_right_context_length is not None
@@ -129,6 +132,12 @@ class ConformerEncoder(torch.nn.Module):
         self.time_reduction_stride = time_reduction_stride
 
         dim = time_reduction_input_dim * time_reduction_stride  # encoder dim
+        if self.rotary_mel:
+            if compression_filter != "none" or compression_detector is not None or compression_mixer is not None:
+                raise ValueError("Dense rope_mel requires fixed stride with no inter-layer compression")
+            if num_heads <= 0 or dim % (2 * num_heads):
+                raise ValueError("rope_mel requires an even attention head dimension")
+            self.rotary_head_dim = dim // num_heads
         rc_frames = right_context_length // time_reduction_stride    # reduced right-ctx
         compression_rc_frames = (
             right_context_length
@@ -219,7 +228,22 @@ class ConformerEncoder(torch.nn.Module):
         """Encode only valid utterance frames; all of them are eligible for selection."""
         valid = torch.arange(input.size(1), device=input.device)[None, :] < lengths[:, None]
         input = input.masked_fill(~valid[:, :, None], 0.0)
+        mel_lengths = lengths
         x, lengths = self.time_reduction(self.input_linear(input), lengths)
+        if self.rotary_mel:
+            # Last stack may contain fewer real frames. Exclude its zero padding
+            # from the time coordinate, just as CTC excludes padded output steps.
+            indices = torch.arange(x.size(1), device=x.device)[None, :]
+            padding = indices >= lengths[:, None]
+            starts = indices * self.time_reduction_stride
+            ends = (starts + self.time_reduction_stride).minimum(mel_lengths[:, None])
+            centers = ((starts + ends - 1) * 0.5).masked_fill(padding, 0)
+            rotary = MelRotaryPositions(centers, self.rotary_head_dim)
+            x = x.transpose(0, 1)
+            for block in (self.conformer1, self.conformer2):
+                for layer in block.conformer_layers:
+                    x = _rotary_layer(layer, x, padding, rotary)
+            return self.output_norm(self.output_linear(x.transpose(0, 1))), lengths
         if self.position_encoding is not None:
             x = self.position_encoding(x, lengths)
         x, lengths = self.conformer1(x, lengths)
@@ -243,6 +267,37 @@ class ConformerEncoder(torch.nn.Module):
 # ═══════════════════════════════════════════════════════════════════════════
 # Helpers
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def _dense_rotary_attention(attn: torch.nn.MultiheadAttention, x: Tensor,
+                            padding: Tensor, rotary: MelRotaryPositions) -> Tensor:
+    """Project every reduced step into Q, K and V. Only padding is masked."""
+    time, batch, dim = x.shape
+    packed = F.linear(x, attn.in_proj_weight, attn.in_proj_bias)
+    q, k, v = packed.view(time, batch, 3, attn.num_heads, attn.head_dim).permute(2, 1, 3, 0, 4).unbind(0)
+    q, k = rotary.rotate_dense(q, k)
+    attended = F.scaled_dot_product_attention(
+        q, k, v, attn_mask=~padding[:, None, None, :],
+        dropout_p=attn.dropout if attn.training else 0.0,
+    )
+    output = attn.out_proj(attended.permute(2, 0, 1, 3).reshape(time, batch, dim))
+    return output.masked_fill(padding.T.unsqueeze(-1), 0)
+
+
+def _rotary_layer(layer: ConformerLayer, x: Tensor, padding: Tensor, rotary: MelRotaryPositions) -> Tensor:
+    """Follow ConformerLayer.forward with explicit batch coordinates for attention."""
+    x = x + 0.5 * layer.ffn1(x)
+    if layer.convolution_first:
+        x = layer._apply_convolution(x)
+    q = layer.self_attn_layer_norm(x)
+    if isinstance(layer.self_attn, torch.nn.MultiheadAttention):
+        attended = _dense_rotary_attention(layer.self_attn, q, padding, rotary)
+    else:
+        attended, _ = layer.self_attn(q, q, q, key_padding_mask=padding, rotary=rotary)
+    x = x + layer.self_attn_dropout(attended)
+    if not layer.convolution_first:
+        x = layer._apply_convolution(x)
+    return layer.final_layer_norm(x + 0.5 * layer.ffn2(x))
 
 
 def _make_conformer(

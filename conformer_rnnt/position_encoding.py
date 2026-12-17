@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 
 class MelRotaryPositions:
-    """Per-batch RoPE shared by layers whose queries retain the same Gate7 centers."""
+    """Per-batch RoPE shared by layers that keep the same query time coordinates."""
 
     def __init__(self, centers: Tensor, head_dim: int) -> None:
         if head_dim % 2:
@@ -35,6 +35,10 @@ class MelRotaryPositions:
         totals = self.prefix.gather(1, cuts).diff(dim=1)
         positions = totals.float() / counts.clamp_min(1)
         return self._rotate(q, self.query_phases), self._rotate(k, self._phases(positions))
+
+    def rotate_dense(self, q: Tensor, k: Tensor) -> Tuple[Tensor, Tensor]:
+        """Full attention uses the same original Mel positions for queries and keys."""
+        return self._rotate(q, self.query_phases), self._rotate(k, self.query_phases)
 
 
 def add_positions(states: Tensor) -> Tensor:
@@ -64,4 +68,4 @@ def make_position_encoding(kind: str, dropout: float) -> Optional[SinusoidalPosi
         return None
     if kind == "sinusoidal":
         return SinusoidalPositionEncoding(dropout)
-    raise ValueError("Use model.position_encoding none or sinusoidal, or rope_mel with projected Gate7 and segmented attention")
+    raise ValueError("Use model.position_encoding none, sinusoidal or rope_mel on a supported offline encoder")
