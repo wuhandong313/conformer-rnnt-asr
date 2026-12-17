@@ -72,16 +72,21 @@ class StagedConformerEncoder(torch.nn.Module):
         x = input.masked_fill(~valid[:, :, None], 0.0)
         if self.compression.after_projection:
             x, lengths = self.compression.at_layer(0, self.input_linear(x), lengths)
+            # Stride is one and Gate7 already recorded these lengths on the host.
+            encoder_lengths = list(self.compression.last_lengths["stages"][0]["output"])
         else:
             x, lengths = self.compression.at_layer(0, x, lengths)
-            x = self.input_linear(x)
-        x, lengths = self.time_reduction(x, lengths)
-        self.compression.last_lengths["encoder_input"] = lengths.tolist()
+            x, lengths = self.time_reduction(self.input_linear(x), lengths)
+            encoder_lengths = lengths.tolist()
+        self.compression.last_lengths["encoder_input"] = encoder_lengths
         self.compression.last_lengths["stride"] = self.time_reduction_stride
         for end, block in zip(self.block_ends, self.conformer_blocks):
             x, lengths = block(x, lengths)
             x, lengths = self.compression.at_layer(end, x, lengths)
-        self.compression.last_lengths["output"] = lengths.tolist()
+        stages = self.compression.last_lengths["stages"]
+        self.compression.last_lengths["output"] = (
+            list(stages[-1]["output"]) if stages and stages[-1]["after_layer"] > 0 else list(encoder_lengths)
+        )
         return self.output_norm(self.output_linear(x)), lengths
 
     @torch.jit.export

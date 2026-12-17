@@ -38,6 +38,19 @@ def pool_by_center(frames: Tensor, logits: Tensor, valid: Tensor, selected: Tens
     return bank.scatter_add_(1, groups.unsqueeze(-1).expand_as(values), values)
 
 
+def project_windows(frames: Tensor, linear: nn.Linear) -> Tensor:
+    """Apply the same seven-frame linear map without materializing [B,T,7*D].
+
+    The singleton spatial dimension keeps both the input and the kernel in
+    channels-last layout. The checkpoint still stores the original linear map.
+    """
+    weight = linear.weight.view(linear.out_features, 7, frames.size(2))
+    x = frames.transpose(1, 2).unsqueeze(2)
+    kernel = weight.transpose(1, 2).unsqueeze(2)
+    projected = F.conv2d(x, kernel, linear.bias, padding=(0, 3))
+    return projected.squeeze(2).transpose(1, 2)
+
+
 class ProjectedGate7(nn.Module):
     """Score eligible centers and learn a separate pooling logit for every frame."""
 
@@ -80,9 +93,12 @@ class ProjectedGate7(nn.Module):
 
         valid = torch.arange(time, device=frames.device)[None, :] < lengths.to(frames.device)[:, None]
         frames = frames.masked_fill(~valid.unsqueeze(-1), 0)
-        padded = F.pad(frames, (0, 0, 3, 3))
-        windows = padded.unfold(1, 7, 1).transpose(2, 3).reshape(batch, time, 7 * width)
-        hidden = self.shared(windows)
+        if frames.dtype == torch.bfloat16:
+            hidden = self.shared[1](project_windows(frames, self.shared[0]))
+        else:
+            padded = F.pad(frames, (0, 0, 3, 3))
+            windows = padded.unfold(1, 7, 1).transpose(2, 3).reshape(batch, time, 7 * width)
+            hidden = self.shared(windows)
         centers, existing, required = pack_candidates(candidates, anchors, frames.device)
         rows = torch.arange(batch, device=frames.device)[:, None]
         scores = self.score_head(hidden[rows, centers]).squeeze(-1)

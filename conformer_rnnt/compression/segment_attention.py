@@ -41,11 +41,12 @@ def segment_boundaries(x, lengths, reference=None):
         starts = frame_mask_from_cosine_distances(distances, lengths)
         starts[:, 0] = lengths > 0
         counts = starts.sum(1)
+        # Sort start indices ahead of the utterance-end sentinel. Unlike
+        # nonzero(), this has a static shape and needs no extra CUDA sync.
+        positions = torch.arange(time, device=x.device)
+        ordered = torch.where(starts, positions, lengths[:, None]).sort(dim=1).values
         groups = max(1, int(counts.max()))
-        cuts = lengths[:, None].expand(batch, groups + 1).clone()
-        utterance, frame = starts.nonzero(as_tuple=True)
-        order = starts.cumsum(1)[utterance, frame] - 1
-        cuts[utterance, order] = frame
+        cuts = torch.cat((ordered[:, :groups], lengths[:, None]), dim=1)
     else:
         queries, segments = reference
         counts = (2 * lengths * segments + queries) // (2 * queries)

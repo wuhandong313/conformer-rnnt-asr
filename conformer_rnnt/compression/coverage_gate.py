@@ -20,13 +20,15 @@ def coverage_anchors(centers: List[int], length: int) -> List[int]:
     """
     anchors = []
     right = -1
-    for center in centers:
-        if min(length - 1, center + 2) <= right:
-            continue
-        left = max(right + 1, center - 2)
-        index = bisect_right(centers, left + 3) - 1
+    i = 0
+    while i < len(centers) and right < length - 1:
+        left = max(right + 1, centers[i] - 2)
+        index = bisect_right(centers, left + 3, i) - 1
         anchors.append(index)
         right = centers[index] + 3
+        # Skip the entire covered run. The next uncovered window must
+        # have center + 2 > right, and lie after the chosen anchor.
+        i = bisect_right(centers, right - 2, index + 1)
     return anchors
 
 

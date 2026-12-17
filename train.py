@@ -112,6 +112,7 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
         devices=trainer_cfg.get("devices", 1),
         accelerator=trainer_cfg.get("accelerator", "cuda"),
         strategy=trainer_cfg.get("strategy", "auto"),
+        precision=trainer_cfg.get("precision", "32-true"),
         gradient_clip_val=training_cfg.get("gradient_clip_val", 10.0),
         accumulate_grad_batches=trainer_cfg.get("accumulate_grad_batches", 1),
         callbacks=callbacks,

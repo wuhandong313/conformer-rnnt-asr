@@ -68,6 +68,16 @@ Each of the four Conformer layers recomputes natural extrema for key and value p
 python train.py configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_s42_e50.yaml
 ```
 
+### Larger batches with BF16 mixed precision
+
+The [BF16 training recipe](../configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml) starts a separate 50-epoch 960h experiment with the same Gate7 and four-layer CTC architecture. It needs a BF16-capable accelerator. Each batch is bounded by 192,000 padded Mel frames and 20,000 target pieces. The fourfold budget increase is paired with 1,250 warmup updates, validation every 500 steps and training checkpoint selection every 125 steps. These intervals approximately preserve the original amount of audio between events. The peak Adam learning rate remains 0.0005.
+
+Gate7 applies its shared seven-frame linear weights as a temporal convolution in BF16. CTC log probabilities and the loss use FP32. The FP32 and BF16 recipes have separate output directories and compatible model weights. Their batch composition, update counts and numerical trajectories differ. Compare completed epochs or the number of utterances processed when checking training progress.
+
+```bash
+python train.py configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_l4_d256_ctc_bf16_f192k_s42_e50.yaml
+```
+
 ## Prepare Phone69 chapter labels
 
 The official audio archives contain English text, not the Phone69 references used in these experiments. The original `extract_ph.py` in the Emformer project distributed existing flat MFA-derived labels into chapter files; it did not generate new phonemes. Use the original labels, rather than substituting a new G2P or forced-alignment run.
