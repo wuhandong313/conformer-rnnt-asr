@@ -43,8 +43,8 @@ class StagedConformerEncoder(torch.nn.Module):
         if self.compression.after_projection and time_reduction_stride != 1:
             raise ValueError("Projected Gate7 requires time_reduction_stride=1")
         if self.rotary_mel:
-            if not self.compression.after_projection or len(self.compression.stages) != 1 or segment_attention is None:
-                raise ValueError("rope_mel requires one projected Gate7 stage and segment_attention")
+            if not self.compression.after_projection or len(self.compression.stages) != 1:
+                raise ValueError("rope_mel requires one projected Gate7 stage")
             if num_heads <= 0 or dim % (2 * num_heads):
                 raise ValueError("rope_mel requires an even attention head dimension")
             self.rotary_head_dim = dim // num_heads

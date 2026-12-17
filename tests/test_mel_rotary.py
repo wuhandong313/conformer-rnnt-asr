@@ -20,6 +20,14 @@ RECIPE = Path(
     "configs/server_word_960h_projected_gate7_h64_c75_extrema_attention_rope_mel_"
     "l4_d256_ctc_bf16_f192k_ssd_batched_s42_earlystop.yaml"
 )
+FULL_GATE = Path(
+    "configs/server_word_960h_projected_gate7_h64_c75_full_attention_rope_mel_"
+    "l4_d128_ctc_bf16_f192k_t10k_s42_e80.yaml"
+)
+FULL_STRIDE = Path(
+    "configs/server_word_960h_stride4_full_attention_rope_mel_"
+    "l4_d168_ctc_bf16_f192k_t10k_s42_e80.yaml"
+)
 
 
 class MelRotaryTests(unittest.TestCase):
@@ -130,8 +138,75 @@ class MelRotaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "offline"):
                 other.on_load_checkpoint(ckpt)
 
+    def test_full_attention_matches_original_gate_centers(self):
+        cfg = yaml.safe_load(FULL_GATE.read_text())["model"]
+        model = conformer_rnnt_model_from_config(cfg).eval()
+        enc = model.transcriber
+        x = torch.randn(3, 151, 80, requires_grad=True)
+        n = torch.tensor([151, 102, 31], dtype=torch.int32)
+        gate_outputs = []
+        enc.compression.stages[0].register_forward_hook(lambda _, args, out: gate_outputs.append(out))
+        with patch.object(MelRotaryPositions, "rotate_dense", autospec=True,
+                          side_effect=MelRotaryPositions.rotate_dense) as rotate:
+            logits, sizes = model(x, n)
+        (_, kept, centers), = gate_outputs
+        torch.testing.assert_close(sizes, kept)
+        width = int(sizes.max())
+        self.assertEqual(logits.shape, (3, width, 4001))
+        self.assertEqual(rotate.call_count, 4)
+        for call in rotate.call_args_list:
+            rotary, q, k = call.args
+            self.assertEqual(q.shape, (3, 4, width, 32))
+            self.assertEqual(k.shape, q.shape)
+            torch.testing.assert_close(rotary.query_phases[0][:, 0, :, 0], centers[:, :width].float().cos())
+        logits.square().mean().backward()
+        self.assertTrue(torch.isfinite(x.grad).all())
+        self.assertEqual(x.grad[2, 31:].count_nonzero(), 0)
+        cfg["compression"]["execution_backend"] = "reference"
+        reference = conformer_rnnt_model_from_config(cfg).eval()
+        reference.load_state_dict(model.state_dict())
+        with torch.no_grad():
+            expected, ref_sizes = reference(x, n)
+        torch.testing.assert_close(sizes, ref_sizes)
+        torch.testing.assert_close(logits, expected, rtol=3e-5, atol=6e-6)
+
+    @unittest.skipUnless(importlib.util.find_spec("sentencepiece"), "Requires word BPE")
+    def test_full_attention_training_pair(self):
+        gate, stride = [yaml.safe_load(path.read_text()) for path in (FULL_GATE, FULL_STRIDE)]
+        for key in ("training", "trainer", "data", "decoding", "tokenizer", "seed"):
+            self.assertEqual(gate[key], stride[key])
+        self.assertNotEqual(gate["paths"]["exp_dir"], stride["paths"]["exp_dir"])
+        self.assertEqual(gate["training"]["epochs"], 80)
+        self.assertNotIn("early_stopping", gate["training"])
+        self.assertEqual(gate["data"]["max_token_limit"], 10000)
+        self.assertEqual(gate["data"]["max_padded_frames"], 192000)
+        batch = Batch(torch.randn(3, 155, 80), torch.tensor([155, 130, 83], dtype=torch.int32),
+                      torch.tensor([[3, 3], [4, 5], [2, 4000]]), torch.tensor([2, 2, 1]))
+        for cfg, width in ((gate, 128), (stride, 168)):
+            self.assertIsNone(cfg["paths"]["from_checkpoint"])
+            cfg["paths"]["global_stats_path"] = "assets/statistics/global_stats.json"
+            module = LibriSpeechRNNTModule.from_config(cfg)
+            self.assertNotIn("segment_attention", cfg["model"])
+            self.assertEqual(cfg["model"]["ffn_dim"], 512)
+            self.assertEqual(cfg["model"]["position_encoding"], "rope_mel")
+            self.assertEqual(module.has_gate, cfg is gate)
+            with patch.object(module, "log"):
+                loss = module.training_step(batch, 0)
+            self.assertTrue(torch.isfinite(loss))
+            loss.backward()
+            layers = [a for a in module.model.modules() if isinstance(a, torch.nn.MultiheadAttention)]
+            self.assertEqual(len(layers), 4)
+            for attn in layers:
+                self.assertEqual((attn.embed_dim, attn.num_heads), (width, 4))
+                grad = attn.in_proj_weight.grad
+                self.assertTrue(torch.isfinite(grad).all() and grad.norm() > 0)
+
     def test_incompatible_encoder_rejected(self):
         cfg = yaml.safe_load(RECIPE.read_text())["model"]
         cfg.pop("segment_attention")
-        with self.assertRaisesRegex(ValueError, "segment_attention"):
+        cfg["compression"]["execution_backend"] = "reference"
+        cfg["compression"]["stages"] = [
+            {"after_layer": 1, "detector": {"type": "cosine_diff"}, "mixer": {"type": "learned"}}
+        ]
+        with self.assertRaisesRegex(ValueError, "one projected Gate7 stage"):
             conformer_rnnt_model_from_config(cfg)
