@@ -7,7 +7,7 @@ import torch
 from torch import Tensor
 
 from conformer_rnnt.compression.stages import CompressionSchedule
-from conformer_rnnt.compression.segment_attention import SegmentAttention, segment_options
+from conformer_rnnt.compression.segment_attention import install_segment_attention
 from conformer_rnnt.encoder import TimeReduction, _make_conformer, _rotary_layer
 from conformer_rnnt.position_encoding import MelRotaryPositions, make_position_encoding
 
@@ -69,14 +69,9 @@ class StagedConformerEncoder(torch.nn.Module):
             self.placement_definition["mel_input"] = "after_input_linear_before_first_conformer"
 
         if segment_attention is not None:
-            options = segment_options(segment_attention, num_layers)
-            self.placement_definition["segment_attention"] = options
-            pairs = options.get("reference_counts", [None] * num_layers)
-            layers = [layer for block in self.conformer_blocks for layer in block.conformer_layers]
-            for layer, reference in zip(layers, pairs):
-                layer.self_attn = SegmentAttention(
-                    layer.self_attn, reference, static_capacity=compression_execution_backend == "batched",
-                )
+            self.placement_definition["segment_attention"] = install_segment_attention(
+                self.conformer_blocks, segment_attention, static_capacity=compression_execution_backend == "batched",
+            )
 
     def forward(self, input: Tensor, lengths: Tensor) -> Tuple[Tensor, Tensor]:
         device_padded = (

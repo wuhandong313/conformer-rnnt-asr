@@ -65,13 +65,16 @@ def device_anchors(mask: Tensor, lengths: Tensor) -> Tensor:
 
 
 @torch.no_grad()
-def device_plan(distances: Tensor, lengths: Tensor, fraction: float):
+def device_plan(distances: Tensor, lengths: Tensor, fraction: float, *, peaks_only: bool = False):
     """Pack cosine candidates and protect their exact greedy anchors on device."""
-    mask = frame_mask_from_cosine_distances(distances, lengths)
+    mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
     fixed = device_anchors(mask, lengths)
     time = mask.size(1)
     positions = torch.arange(time, device=mask.device).expand_as(mask)
-    packed = positions.masked_fill(~mask, time).sort(dim=1).values[:, :extrema_capacity(time)]
+    # Local maxima of the T-1 distances exclude endpoints and cannot be adjacent.
+    # One slot is still needed for a nonempty signal without peaks.
+    capacity = max(1, (time - 2) // 2) if peaks_only else extrema_capacity(time)
+    packed = positions.masked_fill(~mask, time).sort(dim=1).values[:, :capacity]
     existing = packed < time
     centers = packed.masked_fill(~existing, 0)
     required = existing & fixed.gather(1, centers)

@@ -12,6 +12,7 @@ from torch import Tensor
 from conformer_rnnt.ctc import ConformerCTC
 from conformer_rnnt.encoder import ConformerEncoder
 from conformer_rnnt.staged_encoder import StagedConformerEncoder
+from conformer_rnnt.compression.segment_attention import install_segment_attention
 from conformer_rnnt.compression.stages import placement_options_from_config
 from conformer_rnnt.predictor import Predictor
 from conformer_rnnt.joiner import Joiner
@@ -150,6 +151,8 @@ def conformer_rnnt_model(
         # The paper control handles reduction. The backbone's ordinary compressor is a passthrough.
         compression_execution_backend = "reference"
     if paper_control is not None:
+        if segment_attention is not None:
+            raise ValueError("Paper controls cannot be combined with segment_attention")
         if position_encoding != "none":
             raise ValueError("Paper controls define their own position encoding")
         if kind not in {"tadastride", "atome", "atome_conformer"}:
@@ -160,7 +163,7 @@ def conformer_rnnt_model(
                 or compression_detector is not None or compression_mixer is not None
                 or compression_keep_rate is not None or right_context_length != 0
                 or compression_right_context_length is not None or encoder_num_layers is not None
-                or time_reduction_stride != 1 or segment_attention is not None):
+                or time_reduction_stride != 1):
             raise ValueError("Paper controls require offline, stride-1 input and no additional compression")
     if kind == "atome":
         from conformer_rnnt.compression.atome import AToMeEncoder
@@ -184,8 +187,8 @@ def conformer_rnnt_model(
             compression_execution_backend=compression_execution_backend,
         )
     else:
-        if segment_attention is not None:
-            raise ValueError("segment_attention requires explicit compression_stages")
+        if segment_attention is not None and (sequence_mode != "offline" or position_encoding != "rope_mel"):
+            raise ValueError("Fixed stride segment_attention requires offline Mel RoPE (rope_mel)")
         if encoder_num_layers is not None:
             raise ValueError("encoder_num_layers requires explicit compression_stages")
         encoder_class = ConformerEncoder
@@ -219,6 +222,11 @@ def conformer_rnnt_model(
             position_encoding=position_encoding,
             compression_execution_backend=compression_execution_backend,
         )
+        if segment_attention is not None:
+            # The stride frontend has no frame selector. Only K/V are pooled.
+            transcriber.segment_attention = install_segment_attention(
+                (transcriber.conformer1, transcriber.conformer2), segment_attention, static_capacity=True,
+            )
     if decoder == "ctc":
         return ConformerCTC(transcriber, encoding_dim, num_symbols)
     return ConformerRNNT(

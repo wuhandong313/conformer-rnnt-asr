@@ -134,7 +134,7 @@ class ConformerEncoder(torch.nn.Module):
         dim = time_reduction_input_dim * time_reduction_stride  # encoder dim
         if self.rotary_mel:
             if compression_filter != "none" or compression_detector is not None or compression_mixer is not None:
-                raise ValueError("Dense rope_mel requires fixed stride with no inter-layer compression")
+                raise ValueError("This rope_mel encoder requires fixed stride with no inter-layer compression")
             if num_heads <= 0 or dim % (2 * num_heads):
                 raise ValueError("rope_mel requires an even attention head dimension")
             self.rotary_head_dim = dim // num_heads

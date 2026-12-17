@@ -6,6 +6,7 @@ from torch.nn import functional as F
 
 from conformer_rnnt.compression.batched_cosine import extrema_capacity, frame_mask_from_cosine_distances
 from conformer_rnnt.compression.detectors import adjacent_cosine_distances
+from conformer_rnnt.compression.projected_gate import Gate7Selector
 
 
 def segment_options(options, depth):
@@ -13,8 +14,17 @@ def segment_options(options, depth):
         raise ValueError("segment_attention must be a mapping")
     if options == {"method": "extrema"}:
         return dict(method="extrema")
+    if set(options) == {"method", "center_gate"} and options["method"] == "peak_centers":
+        gate = options["center_gate"]
+        if (not isinstance(gate, dict) or set(gate) != {"type", "hidden_dim", "head_dim", "candidate_fraction"}
+                or gate["type"] != "gate7"
+                or any(type(gate[k]) is not int or gate[k] < 1 for k in ("hidden_dim", "head_dim"))
+                or type(gate["candidate_fraction"]) not in (int, float)
+                or not 0 < gate["candidate_fraction"] <= 1):
+            raise ValueError("Invalid peak_centers center_gate settings")
+        return dict(method="peak_centers", center_gate=dict(gate))
     if set(options) != {"method", "reference_counts"} or options["method"] != "fixed":
-        raise ValueError("Use natural extrema, or fixed time intervals with reference_counts")
+        raise ValueError("Use extrema, peak_centers with center_gate, or fixed intervals with reference_counts")
     pairs = options["reference_counts"]
     if not isinstance(pairs, list) or len(pairs) != depth:
         raise ValueError("Fixed segmentation needs [queries, segments] for every encoder layer")
@@ -29,15 +39,38 @@ def segment_options(options, depth):
     return dict(method="fixed", reference_counts=[list(pair) for pair in pairs])
 
 
-def segment_boundaries(x, lengths, reference=None, *, static_capacity=False):
-    """Half-open spans, following the native peak+1 and valley frame convention.
+def install_segment_attention(blocks, options: dict, *, static_capacity: bool) -> dict:
+    """Reuse each layer's QKV and output projections for within-layer segment pooling."""
+    layers = [layer for block in blocks for layer in block.conformer_layers]
+    options = segment_options(options, len(layers))
+    pairs = options.get("reference_counts", [None] * len(layers))
+    for layer, reference in zip(layers, pairs):
+        layer.self_attn = SegmentAttention(
+            layer.self_attn, reference, static_capacity=static_capacity, center_gate=options.get("center_gate"),
+        )
+    return options
 
-    Real extrema at the same frame form one boundary. A nonempty flat or
-    monotone sequence forms one span. Padded spans have length zero.
+
+def segment_boundaries(x, lengths, reference=None, *, static_capacity=False, center_gate=None):
+    """Half-open spans. Gated peaks are centers, legacy extrema are boundaries.
+
+    Each frame belongs to its closest retained peak, with ties going left.
+    Nonempty flat or monotone signals have one span. Padded spans have zero length.
     """
     batch, time, _ = x.shape
     if reference is None:
         distances = adjacent_cosine_distances(x.detach())
+        if center_gate is not None:
+            selected = center_gate(x, lengths, distances)
+            counts = selected.sum(1)
+            # No adjacent peaks. Allow the single fallback for a short/flat row.
+            groups = max(1, (time - 2) // 2) if static_capacity else max(1, int(counts.max()))
+            positions = torch.arange(time, device=x.device)
+            centers = torch.where(selected, positions, lengths[:, None]).sort(dim=1).values[:, :groups]
+            mid = (centers[:, :-1] + centers[:, 1:]) // 2 + 1
+            end = lengths[:, None]
+            mid = torch.where(centers[:, 1:] < end, mid, end)
+            return torch.cat((torch.zeros_like(end), mid, end), dim=1), counts
         starts = frame_mask_from_cosine_distances(distances, lengths)
         starts[:, 0] = lengths > 0
         counts = starts.sum(1)
@@ -62,9 +95,9 @@ def segment_boundaries(x, lengths, reference=None, *, static_capacity=False):
 
 
 class SegmentAttention(nn.Module):
-    """Self-attention on [time,batch,dim], with unmodified dense-checkpoint parameters."""
+    """Pool keys and values inside spans and keep the full sequence of queries."""
 
-    def __init__(self, original, reference=None, *, static_capacity=False):
+    def __init__(self, original, reference=None, *, static_capacity=False, center_gate=None):
         super().__init__()
         self.reference = reference
         self.static_capacity = static_capacity
@@ -75,6 +108,12 @@ class SegmentAttention(nn.Module):
         self.in_proj_bias = original.in_proj_bias
         self.out_proj = original.out_proj
         self.last_segment_counts = None
+        self.center_gate = None
+        if center_gate is not None:
+            self.center_gate = Gate7Selector(
+                self.embed_dim, center_gate["hidden_dim"], center_gate["head_dim"],
+                center_gate["candidate_fraction"],
+            )
 
     def heads(self, x):
         batch, length, _ = x.shape
@@ -85,6 +124,8 @@ class SegmentAttention(nn.Module):
             raise ValueError("SegmentAttention expects self-attention without returned weights")
         x = query.transpose(0, 1)
         if x.size(1) == 0:
+            if self.center_gate is not None:
+                self.center_gate.policy_log_prob = None
             self.last_segment_counts = x.new_zeros(x.size(0), dtype=torch.long)
             return query, None
         padding = key_padding_mask
@@ -95,7 +136,7 @@ class SegmentAttention(nn.Module):
         lengths = (~padding).sum(1)
         x = x.masked_fill(padding.unsqueeze(-1), 0)
         cuts, self.last_segment_counts = segment_boundaries(
-            x, lengths, self.reference, static_capacity=self.static_capacity,
+            x, lengths, self.reference, static_capacity=self.static_capacity, center_gate=self.center_gate,
         )
         counts = cuts.diff(dim=1)
 

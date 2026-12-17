@@ -1,4 +1,4 @@
-"""Dual-head Gate7 pooling on projected Mel frames."""
+"""Seven-frame center scoring and optional learned pooling of projected Mel frames."""
 
 from typing import Optional, Tuple
 
@@ -57,8 +57,12 @@ def project_windows(frames: Tensor, linear: nn.Linear) -> Tensor:
     return projected.squeeze(2).transpose(1, 2)
 
 
-class ProjectedGate7(nn.Module):
-    """Score eligible centers and learn a separate pooling logit for every frame."""
+def _gate_head(hidden_dim: int, head_dim: int) -> nn.Sequential:
+    return nn.Sequential(nn.Linear(hidden_dim, head_dim), nn.SiLU(), nn.Linear(head_dim, 1))
+
+
+class Gate7Selector(nn.Module):
+    """Choose among extrema with a learned local score, preserving coverage anchors."""
 
     def __init__(self, feature_dim: int, hidden_dim: int, head_dim: int, candidate_fraction: float):
         super().__init__()
@@ -67,19 +71,47 @@ class ProjectedGate7(nn.Module):
         self.candidate_fraction = candidate_fraction
         self.shared = nn.Sequential(nn.Linear(7 * feature_dim, hidden_dim), nn.SiLU())
 
-        def head():
-            return nn.Sequential(nn.Linear(hidden_dim, head_dim), nn.SiLU(), nn.Linear(head_dim, 1))
+        self.score_head = _gate_head(hidden_dim, head_dim)
+        self.policy_log_prob: Optional[Tensor] = None
 
-        self.score_head = head()
-        self.weight_head = head()
+    def _select(self, frames, centers, existing, required, result):
+        batch, time, width = frames.shape
+        if frames.dtype == torch.bfloat16:
+            hidden = self.shared[1](project_windows(frames, self.shared[0]))
+        else:
+            padded = F.pad(frames, (0, 0, 3, 3))
+            windows = padded.unfold(1, 7, 1).transpose(2, 3).reshape(batch, time, 7 * width)
+            # Metal linear kernels require a real buffer for overlapping windows.
+            hidden = self.shared(windows.contiguous() if frames.device.type == "mps" else windows)
+        rows = torch.arange(batch, device=frames.device)[:, None]
+        scores = self.score_head(hidden[rows, centers]).squeeze(-1)
+        draws = result.to(frames.device) - required.sum(1)
+        sampled, self.policy_log_prob = choose_centers(scores, existing & ~required, draws, self.training)
+        # Padded entries also index frame zero. They must not overwrite a real fallback center.
+        selected = centers.new_zeros((batch, time))
+        selected.scatter_add_(1, centers, (required | sampled).long())
+        return selected.bool(), hidden
+
+    def forward(self, frames: Tensor, lengths: Tensor, distances: Tensor) -> Tensor:
+        """Select peaks as segment centers on the zero-padded attention input."""
+        plan = device_plan(distances, lengths, self.candidate_fraction, peaks_only=True)
+        selected, _ = self._select(frames, *plan)
+        return selected
+
+
+class ProjectedGate7(Gate7Selector):
+    """Score eligible centers and learn a separate pooling logit for every frame."""
+
+    def __init__(self, feature_dim: int, hidden_dim: int, head_dim: int, candidate_fraction: float):
+        super().__init__(feature_dim, hidden_dim, head_dim, candidate_fraction)
+        self.weight_head = _gate_head(hidden_dim, head_dim)
         self.record_indices = False
         self.last_indices = None
-        self.policy_log_prob: Optional[Tensor] = None
 
     def forward(self, frames: Tensor, lengths: Tensor, *, device_padded: bool = False,
                 return_positions: bool = False):
         """Optionally return the sorted retained frame IDs used for this exact draw."""
-        batch, time, width = frames.shape
+        batch, time, _ = frames.shape
         self.last_indices = None
         self.policy_log_prob = None
         distances = adjacent_cosine_distances(frames.detach())
@@ -112,21 +144,7 @@ class ProjectedGate7(nn.Module):
 
         valid = torch.arange(time, device=frames.device)[None, :] < lengths.to(frames.device)[:, None]
         frames = frames.masked_fill(~valid.unsqueeze(-1), 0)
-        if frames.dtype == torch.bfloat16:
-            hidden = self.shared[1](project_windows(frames, self.shared[0]))
-        else:
-            padded = F.pad(frames, (0, 0, 3, 3))
-            windows = padded.unfold(1, 7, 1).transpose(2, 3).reshape(batch, time, 7 * width)
-            # Metal linear kernels require a real buffer for overlapping windows.
-            hidden = self.shared(windows.contiguous() if frames.device.type == "mps" else windows)
-        rows = torch.arange(batch, device=frames.device)[:, None]
-        scores = self.score_head(hidden[rows, centers]).squeeze(-1)
-        draws = result.to(frames.device) - required.sum(1)
-        sampled, self.policy_log_prob = choose_centers(scores, existing & ~required, draws, self.training)
-        # Padded entries also index frame zero. They must not overwrite a real fallback center.
-        selected = torch.zeros_like(valid, dtype=torch.long)
-        selected.scatter_add_(1, centers, (required | sampled).long())
-        selected = selected.bool()
+        selected, hidden = self._select(frames, centers, existing, required, result)
         logits = self.weight_head(hidden).squeeze(-1)
         if self.record_indices:
             if device_padded:

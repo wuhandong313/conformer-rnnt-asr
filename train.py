@@ -49,7 +49,14 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
 
     exp_dir = paths.get("exp_dir", "./exp")
     checkpoint_dir = os.path.join(exp_dir, "checkpoints")
-    filt = config.get("model", {}).get("compression", {}).get("filter", "none")
+    model_cfg = config.get("model", {})
+    compression = model_cfg.get("compression", {})
+    filt = compression.get("filter", "none")
+    if "segment_attention" in model_cfg and "stages" not in compression:
+        segment = model_cfg["segment_attention"]
+        filt = f"stride{model_cfg.get('time_reduction_stride', 4)}-{segment['method']}"
+        if "center_gate" in segment:
+            filt += "-gate7kv"
     save_last = ckpt.get("save_last", False)
     # Opt in to selecting the checkpoint at the validation that produced its
     # score, rather than selecting a later training step with a stale score.

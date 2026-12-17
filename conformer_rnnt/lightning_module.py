@@ -31,6 +31,8 @@ from common import (
 )
 from conformer_rnnt.ctc import ctc_loss_per_utterance
 from conformer_rnnt.model import conformer_rnnt_model, sequence_options_from_config
+from conformer_rnnt.compression.coverage_gate import CoverageGate
+from conformer_rnnt.compression.projected_gate import Gate7Selector
 from conformer_rnnt.compression.stages import placement_options_from_config
 from phone69_tokenizer import DEFAULT_PHONE69_VOCAB, FixedPhone69Tokenizer, encode_transcript
 
@@ -639,7 +641,12 @@ class LibriSpeechRNNTModule(LightningModule):
         self._mel_transform = None  # lazy init on CPU
 
         # ---- Loss ----
-        self.has_gate = compression_stages is not None and self.model.transcriber.compression.has_gate
+        # Collect both frontend and attention center policies without registering
+        # their parameters under additional checkpoint keys.
+        self._gate_modules = tuple(
+            m for m in self.model.transcriber.modules() if isinstance(m, (CoverageGate, Gate7Selector))
+        )
+        self.has_gate = bool(self._gate_modules)
         if decoder == "ctc":
             self.loss = torch.nn.CTCLoss(blank=self.blank_idx, reduction="none", zero_infinity=False)
         else:
@@ -699,6 +706,9 @@ class LibriSpeechRNNTModule(LightningModule):
                     "dropout": dropout,
                     **self.model.transcriber.placement_definition,
                 }
+            elif segment_attention is not None:
+                # Dense and segmented stride models have identical parameter shapes.
+                self.offline_native_definition["segment_attention"] = self.model.transcriber.segment_attention
             if paper_control is not None:
                 self.offline_native_definition = {
                     "version": 3, "sequence_mode": sequence_mode, "control": paper_control,
@@ -1007,8 +1017,8 @@ class LibriSpeechRNNTModule(LightningModule):
         """Keep the selector's policy gradient for either per-utterance loss."""
         from conformer_rnnt.compression.coverage_gate import gate_objective
         policies = []
-        for stage in self.model.transcriber.compression.stages:
-            if getattr(stage, "policy_log_prob", None) is not None:
+        for stage in self._gate_modules:
+            if stage.policy_log_prob is not None:
                 policies.append(stage.policy_log_prob)
                 stage.policy_log_prob = None
         if not policies:
