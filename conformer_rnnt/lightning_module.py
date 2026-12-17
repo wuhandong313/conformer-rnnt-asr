@@ -29,6 +29,7 @@ from common import (
     post_process_hypos,
     WarmupLR,
 )
+from conformer_rnnt.ctc import ctc_loss_per_utterance
 from conformer_rnnt.model import conformer_rnnt_model, sequence_options_from_config
 from conformer_rnnt.compression.stages import placement_options_from_config
 from phone69_tokenizer import DEFAULT_PHONE69_VOCAB, FixedPhone69Tokenizer, encode_transcript
@@ -234,6 +235,7 @@ class CustomDataset(torch.utils.data.Dataset):
         numel_limit: Batch element budget B×T×(U+1)×V (kernel limit 2^31).
         hop_length: Waveform samples per Mel hop for indexed English data.
         encoder_stride: Offline time reduction factor for indexed English data.
+        max_padded_frames: Optional CTC batch cap on padded Mel frame count.
     """
 
     def __init__(
@@ -247,11 +249,17 @@ class CustomDataset(torch.utils.data.Dataset):
         numel_limit: float = 1.9e9,
         hop_length: int = 160,
         encoder_stride: int = 4,
+        max_padded_frames: Optional[int] = None,
     ):
         super().__init__()
         self.base_dataset = base_dataset
         self.hop_length = hop_length
         self.encoder_stride = encoder_stride
+        if max_padded_frames is not None:
+            if rnnt_vocab or not base_dataset.word_index:
+                raise ValueError("Padded frame batching requires indexed CTC data")
+            self.batches = self._indexed_ctc_batches(max_padded_frames, max_token_limit)
+            return
 
         fileid_to_transcript = {
             uid: entry[0] for uid, entry in (base_dataset.word_index or {}).items()
@@ -278,6 +286,29 @@ class CustomDataset(torch.utils.data.Dataset):
                 idx_target_lengths, fileid_to_transcript, sp_model,
                 rnnt_vocab, strip_spaces, frames_per_char, numel_limit,
             )
+
+    def _indexed_ctc_batches(self, frame_limit: int, token_limit: int):
+        """Group similar durations and bound both padded frames and total BPE targets."""
+        index = self.base_dataset.word_index
+        ids = self.base_dataset._walker
+        order = sorted(range(len(ids)), key=lambda i: index[ids[i]][1], reverse=True)
+        batches, batch = [], []
+        longest = tokens = 0
+        for i in order:
+            _, samples, pieces = index[ids[i]]
+            frames = samples // self.hop_length + 1
+            if frames > frame_limit or pieces > token_limit:
+                raise ValueError(f"{ids[i]} exceeds the CTC batch budget")
+            if batch and ((len(batch) + 1) * longest > frame_limit or tokens + pieces > token_limit):
+                batches.append(batch)
+                batch, tokens = [], 0
+            if not batch:
+                longest = frames
+            batch.append(i)
+            tokens += pieces
+        if batch:
+            batches.append(batch)
+        return batches
 
     def _transcript(self, fileid: str, fileid_to_transcript: dict) -> str:
         if fileid not in fileid_to_transcript:
@@ -372,7 +403,7 @@ class CustomDataset(torch.utils.data.Dataset):
 
 
 class LibriSpeechRNNTModule(LightningModule):
-    """PyTorch Lightning module for Conformer-RNNT training on LibriSpeech.
+    """PyTorch Lightning module for Conformer RNN-T and CTC on LibriSpeech.
 
     All model, training, and data parameters are configurable.
     Prefer :meth:`from_config` to build from a YAML config dictionary.
@@ -380,6 +411,7 @@ class LibriSpeechRNNTModule(LightningModule):
     Args:
         librispeech_path: Path to the LibriSpeech dataset root.
         global_stats_path: Path to the global feature statistics JSON.
+        decoder: Output head, either rnnt (default) or ctc.
         num_symbols: Tokenizer vocabulary size (blank auto +1).
         input_dim: Mel filterbank dimension.
         encoding_dim: Output encoding dimension.
@@ -411,7 +443,8 @@ class LibriSpeechRNNTModule(LightningModule):
         spec_aug_freq_mask_param: Frequency masking parameter.
         spec_aug_time_mask_param: Time masking parameter.
         spec_aug_time_mask_prob: Time masking probability.
-        max_token_limit: Max target tokens per batch.
+        max_token_limit: Max target count (characters in legacy English batches).
+        max_padded_frames: Optional Mel frame cap for indexed CTC batches.
         num_workers: DataLoader worker count.
         train_subset: LibriSpeech training subset name, or a list of names for
             merged training (e.g. all three train subsets = 960 hours).
@@ -434,6 +467,7 @@ class LibriSpeechRNNTModule(LightningModule):
         word_model_path: Optional[str] = None,
         word_manifest_dir: Optional[str] = None,
         # Model — encoder
+        decoder: str = "rnnt",
         num_symbols: Optional[int] = None,
         input_dim: int = 80,
         encoding_dim: int = 512,
@@ -499,6 +533,7 @@ class LibriSpeechRNNTModule(LightningModule):
         hop_length: int = 80,
         # Data — loading
         max_token_limit: int = 1000,
+        max_padded_frames: Optional[int] = None,
         num_workers: int = 32,
         prefetch_factor: int = 2,
         train_subset: Union[str, List[str]] = "train-clean-100",
@@ -512,11 +547,19 @@ class LibriSpeechRNNTModule(LightningModule):
         rnnt_numel_limit: float = 1.9e9,
         rnnt_frames_per_char: float = 3.0,
         # Decoding
-        beam_width: int = 20,
+        beam_width: Optional[int] = None,
     ):
         super().__init__()
         self.save_hyperparameters()
 
+        self.decoder_type = decoder
+        if beam_width is None:
+            beam_width = 0 if decoder == "ctc" else 20
+        if decoder == "ctc" and beam_width != 0:
+            raise ValueError("CTC greedy decoding requires decoding.beam_width: 0")
+        if max_padded_frames is not None and (decoder != "ctc" or not word_manifest_dir):
+            raise ValueError("max_padded_frames requires indexed CTC data")
+        self.max_padded_frames = max_padded_frames
         self.tokenizer_type = tokenizer_type
         if tokenizer_type == "phone69":
             self.tokenizer = FixedPhone69Tokenizer(phone69_vocab_path or DEFAULT_PHONE69_VOCAB)
@@ -546,6 +589,7 @@ class LibriSpeechRNNTModule(LightningModule):
 
         # ---- Build model ----
         self.model = conformer_rnnt_model(
+            decoder=decoder,
             input_dim=input_dim,
             encoding_dim=encoding_dim,
             num_symbols=num_symbols + 1,
@@ -587,18 +631,17 @@ class LibriSpeechRNNTModule(LightningModule):
         self._mel_transform = None  # lazy init on CPU
 
         # ---- Loss ----
-        # blank_idx (= tokenizer size) is the blank label appended past the
-        # real symbol ids (0..blank_idx-1). torchaudio RNNTLoss defaults
-        # blank=-1 which is wrong here — pass it explicitly.
-        # Only staged encoders own a gate schedule. The VGG A-ToMe control has no compressor.
         self.has_gate = compression_stages is not None and self.model.transcriber.compression.has_gate
-        if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk != "batch"):
-            raise ValueError("Coverage gating needs summed batched RNN-T loss")
-        self.loss = torchaudio.transforms.RNNTLoss(
-            blank=self.blank_idx,
-            reduction="none" if self.has_gate else rnnt_loss_reduction,
-            clamp=rnnt_loss_clamp,
-        )
+        if decoder == "ctc":
+            self.loss = torch.nn.CTCLoss(blank=self.blank_idx, reduction="none", zero_infinity=False)
+        else:
+            if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk != "batch"):
+                raise ValueError("Coverage gating needs summed batched RNN-T loss")
+            self.loss = torchaudio.transforms.RNNTLoss(
+                blank=self.blank_idx,
+                reduction="none" if self.has_gate else rnnt_loss_reduction,
+                clamp=rnnt_loss_clamp,
+            )
         self.rnnt_loss_chunk = rnnt_loss_chunk
         self.rnnt_group_numel_limit = rnnt_group_numel_limit
         self.rnnt_group_max_b = rnnt_group_max_b
@@ -702,8 +745,7 @@ class LibriSpeechRNNTModule(LightningModule):
         self.rnnt_frames_per_char = rnnt_frames_per_char
 
         # ---- Decoding ----
-        # beam_width=0 → greedy (RNNTBeamSearch width=1); used as the
-        # lossless oracle baseline for future speculative decoding.
+        # A zero beam width selects the corresponding decoder's greedy path.
         self.beam_width = beam_width
 
     @staticmethod
@@ -734,6 +776,7 @@ class LibriSpeechRNNTModule(LightningModule):
             librispeech_path=paths.get("dataset_path", "./librispeech/Librispeech_phoneme_transcription"),
             global_stats_path=paths.get("global_stats_path", "assets/statistics/global_stats.json"),
             # Encoder
+            decoder=model_cfg.get("decoder", "rnnt"),
             num_symbols=model_cfg.get("num_symbols"),
             tokenizer_type=config.get("tokenizer", {}).get("type", "phone69"),
             phone69_vocab_path=config.get("tokenizer", {}).get("vocab_path"),
@@ -793,6 +836,7 @@ class LibriSpeechRNNTModule(LightningModule):
             hop_length=data_cfg.get("hop_length", 80),
             # Data — loading
             max_token_limit=data_cfg.get("max_token_limit", 1000),
+            max_padded_frames=data_cfg.get("max_padded_frames"),
             num_workers=data_cfg.get("num_workers", 32),
             prefetch_factor=data_cfg.get("prefetch_factor", 2),
             train_subset=data_cfg.get("train_subset", "train-clean-100"),
@@ -805,7 +849,7 @@ class LibriSpeechRNNTModule(LightningModule):
             rnnt_numel_limit=float(data_cfg.get("rnnt_numel_limit", 1.9e9)),
             rnnt_frames_per_char=float(data_cfg.get("rnnt_frames_per_char", 3.0)),
             # Decoding
-            beam_width=decoding_cfg.get("beam_width", 20),
+            beam_width=decoding_cfg.get("beam_width"),
         )
 
     # ------------------------------------------------------------------
@@ -896,6 +940,13 @@ class LibriSpeechRNNTModule(LightningModule):
     def _step(self, batch: Batch, batch_idx: int, step_type: str):
         if batch is None:
             return None
+        if self.decoder_type == "ctc":
+            logits, lengths = self.model(batch.features, batch.feature_lengths)
+            nll = ctc_loss_per_utterance(self.loss, logits, lengths, batch.targets, batch.target_lengths)
+            loss = self._gate_loss(nll, batch.target_lengths) if self.has_gate else nll.sum()
+            self.log(f"Losses/{step_type}_loss", nll.mean(), on_step=True, on_epoch=True,
+                     batch_size=batch.targets.size(0))
+            return loss
 
         prepended_targets = batch.targets.new_empty(
             [batch.targets.size(0), batch.targets.size(1) + 1]
@@ -945,6 +996,18 @@ class LibriSpeechRNNTModule(LightningModule):
             loss = loss + values.sum()
         return loss
 
+    def _gate_loss(self, loss, target_lengths):
+        """Keep the selector's policy gradient for either per-utterance loss."""
+        from conformer_rnnt.compression.coverage_gate import gate_objective
+        policies = []
+        for stage in self.model.transcriber.compression.stages:
+            if getattr(stage, "policy_log_prob", None) is not None:
+                policies.append(stage.policy_log_prob)
+                stage.policy_log_prob = None
+        if not policies:
+            return loss.sum()
+        return gate_objective(loss, target_lengths, torch.stack(policies).sum(0))
+
     def _rnnt_loss(self, output, targets, src_lengths, target_lengths):
         """RNNT loss — batched, per-sample, or grouped calls (``rnnt_loss_chunk``).
 
@@ -967,15 +1030,7 @@ class LibriSpeechRNNTModule(LightningModule):
             loss = self.loss(output, targets, src_lengths, target_lengths)
             if not self.has_gate:
                 return loss
-            from conformer_rnnt.compression.coverage_gate import gate_objective
-            policies = []
-            for stage in self.model.transcriber.compression.stages:
-                if getattr(stage, "policy_log_prob", None) is not None:
-                    policies.append(stage.policy_log_prob)
-                    stage.policy_log_prob = None
-            if not policies:
-                return loss.sum()
-            return gate_objective(loss, target_lengths, torch.stack(policies).sum(0))
+            return self._gate_loss(loss, target_lengths)
 
         t_list = src_lengths.tolist()
         u_list = target_lengths.tolist()
@@ -1040,6 +1095,7 @@ class LibriSpeechRNNTModule(LightningModule):
     # Hooks
     # ------------------------------------------------------------------
     def on_save_checkpoint(self, checkpoint):
+        checkpoint["decoder_type"] = self.decoder_type
         if self.sequence_mode == "offline":
             checkpoint["offline_native_definition"] = self.offline_native_definition
         if self.tokenizer_type == "phone69":
@@ -1051,6 +1107,9 @@ class LibriSpeechRNNTModule(LightningModule):
             checkpoint["word_bpe_tokenizer"] = {"fingerprint": self.tokenizer.fingerprint}
 
     def validate_tokenizer_checkpoint(self, checkpoint):
+        # All checkpoints predating the decoder field were RNN-T.
+        if checkpoint.get("decoder_type", "rnnt") != self.decoder_type:
+            raise ValueError(f"Checkpoint decoder does not match model.decoder={self.decoder_type}")
         if self.tokenizer_type == "word_bpe":
             metadata = checkpoint.get("word_bpe_tokenizer") or {}
             if metadata.get("fingerprint") != self.tokenizer.fingerprint:
@@ -1084,6 +1143,9 @@ class LibriSpeechRNNTModule(LightningModule):
         )
 
     def forward(self, batch: Batch):
+        if self.decoder_type == "ctc":
+            paths = self.model.decode(batch.features.to(self.device), batch.feature_lengths.to(self.device))
+            return self.tokenizer.decode(paths[0])
         # beam_width=0 → greedy: RNNTBeamSearch with width=1 is the greedy
         # path and serves as the lossless oracle for speculative decoding.
         # beam_width>0 → standard beam search at the given width.
@@ -1121,7 +1183,8 @@ class LibriSpeechRNNTModule(LightningModule):
                     ),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
-                    rnnt_vocab=self.blank_idx + 1,
+                    rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
+                    max_padded_frames=self.max_padded_frames,
                     strip_spaces=self.strip_spaces,
                     frames_per_char=self.rnnt_frames_per_char,
                     numel_limit=self.rnnt_numel_limit,
@@ -1154,7 +1217,8 @@ class LibriSpeechRNNTModule(LightningModule):
                     ),
                     max_token_limit=self.max_token_limit,
                     sp_model=self.sp_model,
-                    rnnt_vocab=self.blank_idx + 1,
+                    rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
+                    max_padded_frames=self.max_padded_frames,
                     strip_spaces=self.strip_spaces,
                     frames_per_char=self.rnnt_frames_per_char,
                     numel_limit=self.rnnt_numel_limit,

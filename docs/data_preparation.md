@@ -26,7 +26,7 @@ An HTTP response containing a campus login page is not a successful dataset down
 
 ## English transcripts for 960h
 
-The [word recipe](../configs/server_word_960h_offline_stride4_dim152.yaml) combines `train-clean-100`, `train-clean-360` and `train-other-500`. It reads official `<speaker>-<chapter>.trans.txt` with an empty transcript suffix, lowercases English and retains word boundaries and apostrophes. Leave the `-ph` files untouched. The [original 960h SentencePiece model](../assets/tokenizers/spm_bpe_4000_word_960h.model) comes from commit `8900724dd3b5d89903e5eeabd9fa3ab5e78c0895`. It has 4,000 pieces. The RNN-T blank ID is 4000. This recipe uses the same 16 kHz, 80-bin Mel frontend and normalization statistics as the 460h experiments.
+The [CTC recipe](../configs/server_word_960h_offline_stride4_dim152_ctc.yaml) combines `train-clean-100`, `train-clean-360` and `train-other-500`. It reads official `<speaker>-<chapter>.trans.txt` with an empty transcript suffix, lowercases English and retains word boundaries and apostrophes. Leave the `-ph` files untouched. The [original 960h SentencePiece model](../assets/tokenizers/spm_bpe_4000_word_960h.model) comes from commit `8900724dd3b5d89903e5eeabd9fa3ab5e78c0895`. It has 4,000 pieces. Both CTC and RNN-T use blank ID 4000. This recipe uses the same 16 kHz, 80-bin Mel frontend and normalization statistics as the 460h experiments.
 
 From the repository root, after downloading the seven archives, prepare English manifests with the following command.
 
@@ -34,13 +34,25 @@ From the repository root, after downloading the seven archives, prepare English 
 python -m scripts.data.prepare_word --dataset-root /test21/librispeech
 ```
 
-The command matches chapter IDs one-to-one, checks the expected count for each subset and reads each FLAC header for channel count, sample rate and duration. It requires the normalized reference to round-trip through the vocabulary without unknown pieces. It publishes `word_960h/<subset>.jsonl` with absolute audio paths, lowercase text, sample counts, durations and piece counts. The adjacent JSON contains counts and hashes. Regenerate these indexes if you move the corpus. The 960h recipe reads original FLACs with these checked indexes. It budgets batches from sample counts, the Mel hop, the encoder stride and the BPE lengths. Omitting `data.word_manifest_dir` selects the older chapter reader with estimated lengths.
+The command matches chapter IDs one-to-one, checks the expected count for each subset and reads each FLAC header for channel count, sample rate and duration. It requires the normalized reference to round-trip through the vocabulary without unknown pieces. It publishes `word_960h/<subset>.jsonl` with absolute audio paths, lowercase text, sample counts, durations and piece counts. The adjacent JSON contains counts and hashes. Regenerate these indexes if you move the corpus. Both 960h recipes use the same original FLACs and checked indexes.
 
-The word recipe validates on both development splits. Evaluation defaults to `test-other`. Use `--subset` to score one of `dev-clean`, `dev-other`, `test-clean` or `test-other` separately. The following command evaluates a matching Word-BPE checkpoint on the harder test split.
+### Pure CTC
+
+Set `model.decoder` to `ctc` for an offline encoder with a framewise linear classifier. The stride-4 recipe runs 10 Conformer layers at width 152 and retains the encoder's 256-dimensional normalized output. The classifier maps it to 4,001 logits per step. CTC uses the valid lengths after encoding. The training objective sums FP32 CTC negative log likelihoods and logs their per-utterance mean. A target needs one extra frame per adjacent duplicate. Impossible alignments report an error instead of silently losing supervision.
+
+Indexed batches group similar audio lengths. Each batch has at most 48,000 padded Mel frames and 5,000 BPE targets. With `decoding.beam_width` set to 0, greedy CTC merges consecutive repeated IDs, removes blank and decodes the remaining pieces without a language model. Checkpoints from the [RNN-T recipe](../configs/server_word_960h_offline_stride4_dim152.yaml) use a different head and cannot resume CTC. Existing configurations without `model.decoder` continue to use RNN-T.
+
+To start a fresh CTC run once all seven indexes are ready, use the following command from the repository root.
 
 ```bash
-python eval.py configs/server_word_960h_offline_stride4_dim152.yaml \
-  --checkpoint /path/to/word.ckpt --subset test-other --metric wer \
+python train.py configs/server_word_960h_offline_stride4_dim152_ctc.yaml
+```
+
+The word recipe validates on both development splits. Evaluation defaults to `test-other`. Use `--subset` to score one of `dev-clean`, `dev-other`, `test-clean` or `test-other` separately. The following command evaluates a matching CTC Word-BPE checkpoint on the harder test split.
+
+```bash
+python eval.py configs/server_word_960h_offline_stride4_dim152_ctc.yaml \
+  --checkpoint /path/to/ctc.ckpt --subset test-other --metric wer \
   --out /path/to/word_test_other.csv
 ```
 

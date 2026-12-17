@@ -4,7 +4,7 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| conformer_rnnt/ | 编码器、预测器、Joiner、模型工厂和 Lightning 数据/训练模块 |
+| conformer_rnnt/ | Conformer 编码器、CTC 分类和解码、RNN-T 预测器与 Joiner、Lightning 训练模块 |
 | conformer_rnnt/compression/ | 峰谷检测、五帧融合、平滑及多阶段压缩 |
 | configs/ | 460h Phone69 和 960h Word-BPE 配方、固定 Phone69 词表 |
 | assets/tokenizers/ | 原版 960h Word-BPE 分词模型 |
@@ -24,7 +24,7 @@
 | speech_rate_analysis/ | test-clean 的原始语速及十档句子 ID |
 | output/ | 本地模型、数据与运行工作文件，Git 忽略 |
 
-训练入口为根目录 train.py，评估入口为 eval.py，共享工具为 common.py。train.py 接受一个 YAML 路径。Phone69 配方按音素报告 PER，word_bpe 配方按词报告 WER。
+训练入口为根目录 train.py，评估入口为 eval.py，共享工具为 common.py。train.py 接受一个 YAML 路径。Phone69 配方按音素报告 PER，word_bpe 配方按词报告 WER。新的 [960h 纯 CTC 配方](../configs/server_word_960h_offline_stride4_dim152_ctc.yaml) 使用逐帧分类和贪心解码。旧配方默认沿用 RNN-T。
 
 当前结果入口见 [460h 结果](phone69_460h_results.md)。E01–E10 指标以 [权威归档](../papers/phone69_460h_cpu_authoritative_20261108/README.md) 为准。归档中的冻结源码和历史输入保持原字节，用于复现当次结果，不作为当前开发入口。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train a Conformer-RNNT ASR model.
+"""Train a Conformer CTC or RNN-T ASR model.
 
 All configuration comes from a single YAML file. No other arguments.
 
@@ -149,6 +149,7 @@ def main(config_path: str) -> None:
     # 5. Build model
     logging.info("Building model …")
     model = LibriSpeechRNNTModule.from_config(config)
+    logging.info("Decoder: %s, blank ID: %d", model.decoder_type, model.blank_idx)
 
     # 6. Build trainer
     logging.info("Building trainer …")

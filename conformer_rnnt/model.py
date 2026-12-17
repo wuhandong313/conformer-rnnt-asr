@@ -1,6 +1,6 @@
-"""RNN-T model assembly.
+"""Conformer ASR model assembly.
 
-Combines ConformerEncoder + Predictor + Joiner into a complete transducer.
+Shares the acoustic encoder construction between RNN-T and CTC.
 Provides both manual and config-driven factory functions.
 """
 
@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import torch
 from torch import Tensor
 
+from conformer_rnnt.ctc import ConformerCTC
 from conformer_rnnt.encoder import ConformerEncoder
 from conformer_rnnt.staged_encoder import StagedConformerEncoder
 from conformer_rnnt.compression.stages import placement_options_from_config
@@ -118,7 +119,8 @@ def conformer_rnnt_model(
     compression_stages: Optional[List[dict]] = None,
     segment_attention: Optional[dict] = None,
     compression_execution_backend: str = "reference",
-    # Predictor
+    # Output head. num_symbols includes blank at this low-level API.
+    decoder: str = "rnnt",
     num_symbols: int,
     symbol_embedding_dim: int = 128,
     num_lstm_layers: int = 2,
@@ -128,11 +130,15 @@ def conformer_rnnt_model(
     lstm_dropout: float = 0.3,
     # Joiner
     joiner_activation: str = "relu",
-) -> ConformerRNNT:
-    """Build a Conformer-RNNT model from explicit keyword arguments.
+) -> Union[ConformerRNNT, ConformerCTC]:
+    """Build a Conformer with an RNN-T or framewise CTC output head.
 
     All parameters are keyword-only to prevent positional confusion.
     """
+    if decoder not in ("rnnt", "ctc"):
+        raise ValueError(f"Unknown model.decoder: {decoder!r}")
+    if decoder == "ctc" and (sequence_mode != "offline" or paper_control is not None):
+        raise ValueError("CTC requires an offline encoder without RNN-T paper-control objectives")
     control = dict(paper_control or {})
     kind = control.pop("method", None)
     control_backends = {"tadastride_dense": "tadastride", "atome_conformer": "atome_conformer"}
@@ -208,6 +214,8 @@ def conformer_rnnt_model(
             sequence_mode=sequence_mode,
             compression_execution_backend=compression_execution_backend,
         )
+    if decoder == "ctc":
+        return ConformerCTC(transcriber, encoding_dim, num_symbols)
     return ConformerRNNT(
         transcriber=transcriber,
         predictor=Predictor(
@@ -239,8 +247,8 @@ def sequence_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any]
     )
 
 
-def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> ConformerRNNT:
-    """Build a Conformer-RNNT model from a config dictionary.
+def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> Union[ConformerRNNT, ConformerCTC]:
+    """Build an RNN-T or CTC model from a config dictionary.
 
     Accepts a full ASR config or its ``model`` section.
     """
@@ -268,6 +276,7 @@ def conformer_rnnt_model_from_config(config: Dict[str, Any]) -> ConformerRNNT:
         input_dim=m.get("input_dim", 80),
         encoding_dim=m.get("encoding_dim", 512),
         num_symbols=num_symbols + 1,  # +blank
+        decoder=m.get("decoder", "rnnt"),
         **sequence_options_from_config(m),
         **placement_options_from_config(m),
         paper_control=m.get("paper_control"),

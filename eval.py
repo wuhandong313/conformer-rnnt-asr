@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate a trained Conformer-RNNT checkpoint.
+"""Evaluate an offline Conformer CTC or RNN-T checkpoint.
 
 Usage:
     python eval.py configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml --checkpoint /path/to/model.ckpt --cpu
@@ -122,7 +122,7 @@ def _find_latest_val_ckpt(checkpoint_dir: str) -> str | None:
 
 
 def main():
-    parser = ArgumentParser(description="Evaluate a Conformer-RNNT checkpoint.")
+    parser = ArgumentParser(description="Evaluate a Conformer CTC or RNN-T checkpoint.")
     parser.add_argument("config", help="Path to YAML config file.")
     parser.add_argument(
         "--checkpoint", "-c", default=None,
@@ -156,7 +156,8 @@ def main():
     model = LibriSpeechRNNTModule.from_config(config)
     logging.info("Evaluation subsets: %s", model.test_subsets)
     logging.info(
-        "Decoding: beam_width=%s (%s)",
+        "Decoding: %s beam_width=%s (%s)",
+        model.decoder_type,
         model.beam_width,
         "greedy" if model.beam_width == 0 else f"beam={model.beam_width}",
     )
@@ -175,7 +176,8 @@ def main():
     # Load checkpoint
     logging.info("Loading checkpoint: %s", ckpt_path)
     ckpt = torch.load(ckpt_path, map_location="cpu")
-    if (config["model"].get("paper_control") is not None
+    if (model.decoder_type == "ctc"
+            or config["model"].get("paper_control") is not None
             or config["model"].get("compression", {}).get("stages") is not None
             or (ckpt.get("offline_native_definition") or {}).get("version") == 3):
         model.on_load_checkpoint(ckpt)
