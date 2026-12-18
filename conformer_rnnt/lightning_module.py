@@ -263,7 +263,7 @@ class CustomDataset(torch.utils.data.Dataset):
             self.batches = self._indexed_ctc_batches(max_padded_frames, max_token_limit)
             return
 
-        fileid_to_transcript = {
+        fileid_to_transcript = getattr(base_dataset, "phone_transcripts", None) or {
             uid: entry[0] for uid, entry in (base_dataset.word_index or {}).items()
         }
         idx_target_lengths = [
@@ -413,6 +413,7 @@ class LibriSpeechRNNTModule(LightningModule):
     Args:
         librispeech_path: Path to the LibriSpeech dataset root.
         global_stats_path: Path to the global feature statistics JSON.
+        phone69_mel_cache: Optional shard root and index directory for Phone69 train/validation.
         decoder: Output head, either rnnt (default) or ctc.
         num_symbols: Tokenizer vocabulary size (blank auto +1).
         input_dim: Mel filterbank dimension.
@@ -470,6 +471,7 @@ class LibriSpeechRNNTModule(LightningModule):
         word_model_path: Optional[str] = None,
         word_manifest_dir: Optional[str] = None,
         word_mel_cache_dir: Optional[str] = None,
+        phone69_mel_cache: Optional[dict] = None,
         # Model — encoder
         decoder: str = "rnnt",
         num_symbols: Optional[int] = None,
@@ -582,6 +584,13 @@ class LibriSpeechRNNTModule(LightningModule):
         if word_mel_cache_dir and (not word_manifest_dir or decoder != "ctc" or not max_padded_frames):
             raise ValueError("Mel cache requires indexed offline word CTC and a padded frame budget")
         self.word_mel_cache_dir = word_mel_cache_dir
+        if phone69_mel_cache is not None:
+            if (tokenizer_type != "phone69" or decoder != "rnnt" or sequence_mode != "offline"
+                    or transcript_suffix != "-ph" or not isinstance(phone69_mel_cache, dict)
+                    or set(phone69_mel_cache) != {"root", "manifest_dir"}
+                    or not all(phone69_mel_cache.values())):
+                raise ValueError("Phone69 Mel cache requires offline RNN-T, -ph labels, root and manifest_dir")
+        self.phone69_mel_cache = phone69_mel_cache
         self._stats_path = global_stats_path
         self.encoder_stride = time_reduction_stride
         self.is_phone_tokenizer = self.tokenizer.is_phone_tokenizer
@@ -807,6 +816,7 @@ class LibriSpeechRNNTModule(LightningModule):
             word_model_path=config.get("tokenizer", {}).get("model_path"),
             word_manifest_dir=data_cfg.get("word_manifest_dir"),
             word_mel_cache_dir=data_cfg.get("word_mel_cache_dir"),
+            phone69_mel_cache=data_cfg.get("phone69_mel_cache"),
             input_dim=model_cfg.get("input_dim", 80),
             encoding_dim=model_cfg.get("encoding_dim", 512),
             **sequence_options_from_config(model_cfg),
@@ -908,8 +918,9 @@ class LibriSpeechRNNTModule(LightningModule):
     # ------------------------------------------------------------------
     # Feature extraction
     # ------------------------------------------------------------------
-    def _batch_features(self, samples: List, pipeline):
-        if self.word_mel_cache_dir:
+    def _batch_features(self, samples: List, pipeline, *, test=False):
+        cached = self.word_mel_cache_dir or (self.phone69_mel_cache and not test)
+        if cached:
             # Cached frames already include the log transform and normalization.
             # Retain FP32 for stochastic masking, then autocast in the encoder.
             features = [sample[0] for sample in samples]
@@ -919,7 +930,7 @@ class LibriSpeechRNNTModule(LightningModule):
             features = [mel(sample[0].squeeze()).transpose(1, 0) for sample in samples]
         lengths = torch.tensor([feat.size(0) for feat in features], dtype=torch.int32)
         batch = torch.nn.utils.rnn.pad_sequence(features, batch_first=True)
-        batch = pipeline(batch.float() if self.word_mel_cache_dir else batch)
+        batch = pipeline(batch.float() if cached else batch)
         if self.sequence_mode == "offline":
             batch = self._mask_feature_padding(batch, lengths)
         return batch, lengths
@@ -927,8 +938,8 @@ class LibriSpeechRNNTModule(LightningModule):
     def _train_extract_features(self, samples: List):
         return self._batch_features(samples, self.train_data_pipeline)
 
-    def _valid_extract_features(self, samples: List):
-        return self._batch_features(samples, self.valid_data_pipeline)
+    def _valid_extract_features(self, samples: List, *, test=False):
+        return self._batch_features(samples, self.valid_data_pipeline, test=test)
 
     @staticmethod
     def _mask_feature_padding(features, lengths):
@@ -943,13 +954,13 @@ class LibriSpeechRNNTModule(LightningModule):
         targets, target_lengths = self._extract_labels(samples)
         return Batch(features, feature_lengths, targets, target_lengths)
 
-    def _valid_collate_fn(self, samples: List):
-        features, feature_lengths = self._valid_extract_features(samples)
+    def _valid_collate_fn(self, samples: List, *, test=False):
+        features, feature_lengths = self._valid_extract_features(samples, test=test)
         targets, target_lengths = self._extract_labels(samples)
         return Batch(features, feature_lengths, targets, target_lengths)
 
     def _test_collate_fn(self, samples: List):
-        return self._valid_collate_fn(samples), [sample[2] for sample in samples]
+        return self._valid_collate_fn(samples, test=True), [sample[2] for sample in samples]
 
     # ------------------------------------------------------------------
     # Training / validation / test step
@@ -1194,7 +1205,15 @@ class LibriSpeechRNNTModule(LightningModule):
     # ------------------------------------------------------------------
     # DataLoaders
     # ------------------------------------------------------------------
-    def _dataset(self, subset):
+    def _dataset(self, subset, *, test=False):
+        if self.phone69_mel_cache and not test:
+            from conformer_rnnt.mel_cache import CachedPhoneMel
+
+            cache = self.phone69_mel_cache
+            return CachedPhoneMel(
+                cache["root"], Path(self.librispeech_path) / cache["manifest_dir"],
+                subset, self._stats_path, self._mel_kwargs, Path(self.librispeech_path) / FOLDER_IN_ARCHIVE,
+            )
         if self.word_mel_cache_dir:
             from conformer_rnnt.mel_cache import CachedWordMel
 
@@ -1266,7 +1285,8 @@ class LibriSpeechRNNTModule(LightningModule):
         )
 
     def test_dataloader(self):
-        dataset = torch.utils.data.ConcatDataset([self._dataset(subset) for subset in self.test_subsets])
+        # Preserve the paper's FP32 evaluation from the original phone test audio.
+        dataset = torch.utils.data.ConcatDataset([self._dataset(subset, test=True) for subset in self.test_subsets])
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=1,

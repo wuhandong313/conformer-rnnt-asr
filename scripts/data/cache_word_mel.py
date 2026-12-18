@@ -83,7 +83,8 @@ def build_shard(directory, number, rows, archive, stats, signature):
 def prepare(config, cache, subsets, workers):
     data, paths = config["data"], config["paths"]
     root = Path(paths["dataset_path"])
-    manifest = root / data["word_manifest_dir"]
+    manifest = root / (data["phone69_mel_cache"]["manifest_dir"] if data.get("phone69_mel_cache")
+                       else data["word_manifest_dir"])
     stats = paths["global_stats_path"]
     mel = {key: data[key] for key in ("n_fft", "n_mels", "hop_length", "sample_rate")}
     if mel["sample_rate"] != 16000:

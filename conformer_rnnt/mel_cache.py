@@ -1,4 +1,4 @@
-"""Local shards of normalized BF16 Mel frames for indexed English CTC."""
+"""Normalized BF16 Mel shards shared by word CTC and Phone69 training."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class CachedWordMel(torch.utils.data.Dataset):
     def __len__(self):
         return len(self._walker)
 
-    def __getitem__(self, i):
+    def _frames(self, i):
         shard = i // SHARD_SIZE
         if shard not in self._maps:
             path, length = self.shards[shard]
@@ -73,7 +73,39 @@ class CachedWordMel(torch.utils.data.Dataset):
                 str(path), shared=False, size=length * self.width, dtype=torch.bfloat16,
             ).view(length, self.width)
         offset, length = self.offsets[i]
+        return self._maps[shard].narrow(0, offset, length)
+
+    def __getitem__(self, i):
         uid = self._walker[i]
         speaker, chapter, utterance = map(int, uid.split("-"))
-        return (self._maps[shard].narrow(0, offset, length), 16000, self.word_index[uid][0],
-                speaker, chapter, utterance)
+        return self._frames(i), 16000, self.word_index[uid][0], speaker, chapter, utterance
+
+
+class CachedPhoneMel(CachedWordMel):
+    """Use the shared index only for frame offsets. Join stressed labels by utterance ID."""
+
+    def __init__(self, root, manifest, subset, stats, mel, archive):
+        super().__init__(root, manifest, subset, stats, mel)
+        # Phone69 batching and the RNN-T size guard must never use BPE lengths.
+        self.word_index = None
+        self.phone_transcripts = {}
+        chapters = {tuple(uid.split("-")[:2]) for uid in self._walker}
+        for speaker, chapter in sorted(chapters):
+            prefix = f"{speaker}-{chapter}"
+            path = Path(archive) / subset / speaker / chapter / f"{prefix}-ph.trans.txt"
+            with path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    uid, text = line.strip().split(" ", 1)
+                    if not uid.startswith(prefix + "-") or uid in self.phone_transcripts:
+                        raise ValueError(f"{path}: wrong chapter or duplicate Phone69 ID {uid}")
+                    self.phone_transcripts[uid] = text
+        mismatch = set(self._walker).symmetric_difference(self.phone_transcripts)
+        if mismatch:
+            raise ValueError(f"{subset}: Phone69 labels and Mel cache differ at {min(mismatch)}")
+        print(f"[{subset}] Matched {len(self)} Phone69 transcripts to {len(self.shards)} BF16 Mel shards",
+              flush=True)
+
+    def __getitem__(self, i):
+        uid = self._walker[i]
+        speaker, chapter, utterance = map(int, uid.split("-"))
+        return self._frames(i), 16000, self.phone_transcripts[uid], speaker, chapter, utterance

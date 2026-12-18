@@ -56,6 +56,19 @@ data:
 
 2026-10-15 核验时，train-other-500 的旧 `-ph.trans.txt` 使用 simple IPA。该子集没有原版 Phone69 文件。旧 IPA 标签不可加入固定 Phone69 训练。当前 460h 实验使用 clean-100 + clean-360。
 
+### Mel 映射后 Gate7 与逐层 RoPE
+
+[460h RNN-T 配置](../configs/server_phone69_460h_projected_gate7_h64_c75_full_attention_rope_mel_l10_d128_rnnt_cached_t6500_s42_e50.yaml)沿用论文 Mel 实验的 10 层 D128 主干、每批 6,500 个音素预算和 50 轮训练计划。输入映射把 80 维 Mel 转成 128 维特征。双头 Gate7 的候选比例为 0.75，覆盖锚点优先保留。每层全量注意力的 Q、K 都按归并中心的原始 Mel 时间坐标做旋转。
+
+训练和验证通过 `data.phone69_mel_cache` 复用本地磁盘上的归一化 BF16 特征。程序用共享索引定位帧，按语句 ID 从章节的 `*-ph.trans.txt` 取得音素，按实际音素数分批。缓存读回后转为 FP32，训练时仍在线执行 SpecAugment。BF16 存储会带来舍入误差。test-clean 继续从 FLAC 提取 FP32 特征，逐句用 beam 20 计算 PER。
+
+若需重建本配方使用的三个子集，可在仓库根目录执行下列命令。
+
+```sh
+python -m scripts.data.cache_word_mel configs/server_phone69_460h_projected_gate7_h64_c75_full_attention_rope_mel_l10_d128_rnnt_cached_t6500_s42_e50.yaml \
+  --cache-dir /tmp/whd-librispeech-960h-mel-v1 --subsets train-clean-100 train-clean-360 dev-clean
+```
+
 ### train-other-500 的 MFA 强制对齐
 
 在独立的 MFA 3.3.10 环境中使用已校验的 `word_960h/train-other-500.jsonl`。工作目录的 `resources/` 需包含下列文件，哈希见脚本。
