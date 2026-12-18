@@ -88,6 +88,18 @@ class Run:
         cfg = yaml.safe_load(self.config.read_text(encoding="utf-8"))
         self.folder = Path(cfg["paths"]["exp_dir"])
         self.early = cfg["training"].get("early_stopping") or {}
+        model = cfg.get("model", {})
+        data = cfg.get("data", {})
+        self.recipe = dict(
+            layers=model.get("num_layers") or (
+                model.get("num_layers_block1", 0) + model.get("num_layers_block2", 0)
+            ),
+            width=model.get("time_reduction_input_dim", 0) * model.get("time_reduction_stride", 1),
+            position=model.get("position_encoding"),
+            epochs=cfg["training"].get("epochs"),
+            train=data.get("train_subset"),
+            val=data.get("val_subset"),
+        )
         self.readers = {}
         self.train = {}
         self.validation = {}
@@ -125,7 +137,7 @@ class Run:
         best, wait = validation_summary(points, delta)
         files = sorted((self.folder / "checkpoints").glob(f"val-*-step={best[0]}.ckpt")) if best else []
         return dict(
-            name=self.name, config=self.config.name, pid=pid, state=state, log_age=age,
+            name=self.name, config=self.config.name, recipe=self.recipe, pid=pid, state=state, log_age=age,
             epoch=epoch, batch=batch, total=total, step=step,
             speed=recent_speed(samples) if active else None,
             train=[[s, round(v, 3)] for s, _, v in samples],

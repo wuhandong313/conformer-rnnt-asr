@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>训练进度 · LibriSpeech 960h</title>
+<title>训练进度 · LibriSpeech</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#162536;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1180px;margin:auto;padding:25px 30px 35px}header,.row,.tools,.stat,.legend,.status,.gpu,.metric,.actions{display:flex;align-items:center;gap:12px}header,.row,.stat,.tools{justify-content:space-between}header{margin-bottom:20px}
@@ -28,7 +28,7 @@ details{border-top:1px solid #edf1f3;margin-top:12px;padding-top:10px;font-size:
 <header>
 <div class="metric">
 <div class="mark"><svg width="29" height="29" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M3 12v4M8 7v14M14 3v22M20 9v10M25 12v4"/></svg></div>
-<div><h1>训练进度</h1><small>LibriSpeech 960h　/　Conformer · CTC</small></div>
+<div><h1>训练进度</h1><small id="corpus">LibriSpeech　/　Conformer · CTC</small></div>
 </div>
 <div class="actions"><div class="status" id="live" role="status"><i class="dot"></i><span id="sync">正在连接…</span></div><button id="refresh"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 18 18"><path d="M15.5 6A7 7 0 1 0 16 11M16 1v5H11"/></svg>刷新</button></div>
 </header>
@@ -36,11 +36,11 @@ details{border-top:1px solid #edf1f3;margin-top:12px;padding-top:10px;font-size:
 <section class="gpu" id="gpu" aria-label="训练设备"></section>
 <div id="cards"><section class="box empty">正在读取训练日志…</section><section class="box empty">正在读取验证记录…</section></div>
 <section class="box">
-<div class="tools"><div><h2>验证损失</h2><small>dev-clean + dev-other · 按全局步数对齐，越低越好</small></div>
+<div class="tools"><div><h2>验证损失</h2><small><span id="validation"></span>按全局步数对齐，越低越好</small></div>
 <div class="switch" aria-label="图表范围"><button data-mode="all" aria-pressed="true">全部</button><button data-mode="recent" aria-pressed="false">最近 10 次</button><button data-mode="paired" aria-pressed="false">相同步数</button></div></div>
 <div class="legend" id="legend"></div><div id="chart"></div><div id="compare"></div>
 </section>
-<footer>每 10 秒采样 · 速度按最近 60 秒日志估算 · 进度条表示当前轮 · 早停按验证损失判断，无固定轮数上限</footer>
+<footer>每 10 秒采样 · 速度按最近 60 秒日志估算 · 进度条表示当前轮</footer>
 </main>
 <script>
 'use strict';
@@ -63,18 +63,28 @@ function spark(rows,c){
 function card(r,i,open){
  const c=colors[i],count=r.val.length,last=r.val[count-1],ratio=r.total?100*r.batch/r.total:0;
  const speed=r.speed,eta=speed>0&&r.total?Math.ceil((r.total-r.batch)/speed):null;
- const wait=Number.isFinite(r.wait)?r.wait+' / '+r.patience:'—';
+ const spec=r.recipe||{};
+ const architecture=[spec.layers&&spec.layers+' 层',spec.width&&spec.width+' 维',spec.position==='rope_mel'&&'RoPE'].filter(Boolean).join(' · ');
+ const schedule=Number.isFinite(r.patience)?'早停计数 '+fmt(r.wait)+' / '+fmt(r.patience)+' · 最小降幅 '+esc(r.delta):spec.epochs>0?'共 '+fmt(spec.epochs)+' 轮':'';
  const train=r.train.slice(-5),avg=train.length?train.reduce((a,b)=>a+b[1],0)/train.length:null;
  const etaText=eta===null?'':Math.floor(eta/60)+' 分 '+String(eta%60).padStart(2,'0')+' 秒';
- return '<article class="box" style="--accent:'+c+'"><div class="row"><div><h2 class="accent">'+esc(r.name)+'</h2><small>4 层 · 256 维 · RoPE　 PID '+esc(r.pid)+'</small></div><span class="badge '+esc(r.state)+'">'+(states[r.state]||'未知')+'</span></div>'+
+ return '<article class="box" style="--accent:'+c+'"><div class="row"><div><h2 class="accent">'+esc(r.name)+'</h2><small>'+esc(architecture)+'　PID '+esc(r.pid)+'</small></div><span class="badge '+esc(r.state)+'">'+(states[r.state]||'未知')+'</span></div>'+
  '<div class="progress"><div class="stat"><strong>第 '+fmt(r.epoch)+' 轮</strong><b>'+ (r.total?fmt(ratio,1)+'%':'—')+'</b></div>'+track(ratio)+'<div class="stat"><span>'+fmt(r.batch)+' / '+fmt(r.total)+' 批</span><span>全局步数 '+fmt(r.step)+'</span></div></div>'+
  '<div class="data">'+metric('训练速度',fmt(speed,2),'步/秒',etaText?'本轮剩 '+etaText:'')+metric('最新验证',fmt(last?.[1],2),'',last?'第 '+fmt(last[0])+' 步':'等待验证')+metric('最佳验证',fmt(r.best?.[1],2),'',r.best?'第 '+fmt(r.best[0])+' 步':'等待验证')+'</div>'+
  '<div class="train"><div><small>训练损失 · 5 点均值</small><b>'+fmt(avg,2)+'</b></div>'+spark(r.train,c)+'</div>'+
- '<div class="stat muted"><span>早停计数 <b>'+wait+'</b></span><span>最小降幅 '+esc(r.delta)+' · 已验证 '+count+' 次</span></div>'+
+ '<div class="stat muted"><span>'+schedule+'</span><span>已验证 '+count+' 次</span></div>'+
  '<details '+(open?'open':'')+'><summary>配置与最佳检查点</summary><div>训练配置<code>'+esc(r.config)+'</code>最佳检查点<code>'+esc(r.checkpoint||'暂无已保存的最佳权重')+'</code>服务器日志距采样 '+fmt(r.log_age)+' 秒</div></details></article>'
+}
+function sharedSubsets(runs,key){
+ const labels=runs.map(r=>[r.recipe?.[key]].flat().filter(Boolean).join(' + '));
+ return labels.every(x=>x===labels[0])?labels[0]:'';
 }
 function render(){
  const g=data.gpu,rs=data.runs,active=rs.filter(r=>['training','validating'].includes(r.state)).length;
+ const train=sharedSubsets(rs,'train'),val=sharedSubsets(rs,'val');
+ const corpus={'train-clean-100 + train-clean-360':'460h Clean','train-clean-100 + train-clean-360 + train-other-500':'960h'}[train]||train;
+ $('#corpus').textContent='LibriSpeech '+corpus+'　/　Conformer · CTC';
+ $('#validation').textContent=val?val+' · ':'';
  $('#gpu').innerHTML='<div class="metric"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="6" width="20" height="20" rx="4"/><rect x="11" y="11" width="10" height="10" rx="1"/><path d="M11 2v4m5-4v4m5-4v4M11 26v4m5-4v4m5-4v4M2 11h4m-4 5h4m-4 5h4m20-10h4m-4 5h4m-4 5h4"/></svg><div><small>训练设备</small><b class="label">'+esc(g?.name?.replace('NVIDIA ','')||'暂无 GPU 读数')+'</b></div></div>'+
  '<div><small>GPU 利用率 · 瞬时</small><div class="metric"><b>'+fmt(g?.usage)+'%</b>'+track(g?.usage)+'</div></div><div><small>显存占用 · GiB</small><div class="metric"><b>'+fmt(g?.used/1024,1)+' / '+fmt(g?.total/1024)+'</b>'+track(g?100*g.used/g.total:0)+'</div></div><div><small>运行任务</small><b>'+active+' / '+rs.length+'</b></div>';
  const open=[...document.querySelectorAll('details')].map(x=>x.open);

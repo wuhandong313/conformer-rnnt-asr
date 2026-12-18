@@ -1,6 +1,6 @@
 # Training progress
 
-The dashboard compares the fixed stride-4 baseline and projected Gate7 on LibriSpeech 960h. It reads existing Lightning events, training logs, checkpoint filenames and GPU counters. The collector runs on the training host with TensorBoard and PyYAML installed. It never imports the training model or reads checkpoint weights.
+The dashboard compares the fixed stride-4 baseline and projected Gate7 on LibriSpeech. Training and validation splits, encoder dimensions and epoch limits come from each run’s YAML configuration. It reads existing Lightning events, training logs, checkpoint filenames and GPU counters. The collector runs on the training host with TensorBoard and PyYAML installed. It never imports the training model or reads checkpoint weights.
 
 Run the web viewer on a development machine. For a machine with an authenticated SSH alias, the following command uses its standard SSH settings. Run it from a checkout of the same commit on both hosts. Adjust the training directory and interpreter for your installation.
 

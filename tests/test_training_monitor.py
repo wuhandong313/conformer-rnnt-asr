@@ -49,6 +49,16 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(validation_summary([(20, 12), (30, 11.95)], .1), ((30, 11.95), 1))
         self.assertEqual(validation_summary([(20, 12), (30, 11.95), (40, 11.88)], .1)[1], 0)
 
+    def test_clean_pair_metadata(self):
+        for model, width in (("projected_gate7", 128), ("stride4", 168)):
+            config, = Path("configs").glob(f"server_word_460h_{model}_*_l8_d{width}_ctc_bf16_f192k_t10k_s42_e80.yaml")
+            run = Run(model, config)
+            self.assertEqual(run.recipe, dict(
+                layers=8, width=width, position="rope_mel", epochs=80,
+                train=["train-clean-100", "train-clean-360"], val=["dev-clean"],
+            ))
+            self.assertFalse(run.early)
+
     def test_real_events_incremental_and_ragged_logs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
