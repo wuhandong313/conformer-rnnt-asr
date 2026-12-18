@@ -28,6 +28,14 @@ FULL_STRIDE = Path(
     "configs/server_word_960h_stride4_full_attention_rope_mel_"
     "l4_d168_ctc_bf16_f192k_t10k_s42_e80.yaml"
 )
+CLEAN_GATE = Path(
+    "configs/server_word_460h_projected_gate7_h64_c75_full_attention_rope_mel_"
+    "l8_d128_ctc_bf16_f192k_t10k_s42_e80.yaml"
+)
+CLEAN_STRIDE = Path(
+    "configs/server_word_460h_stride4_full_attention_rope_mel_"
+    "l8_d168_ctc_bf16_f192k_t10k_s42_e80.yaml"
+)
 
 
 class MelRotaryTests(unittest.TestCase):
@@ -172,7 +180,18 @@ class MelRotaryTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("sentencepiece"), "Requires word BPE")
     def test_full_attention_training_pair(self):
-        gate, stride = [yaml.safe_load(path.read_text()) for path in (FULL_GATE, FULL_STRIDE)]
+        self._check_full_attention_pair(FULL_GATE, FULL_STRIDE, 4)
+
+    @unittest.skipUnless(importlib.util.find_spec("sentencepiece"), "Requires word BPE")
+    def test_clean_full_attention_training_pair(self):
+        self._check_full_attention_pair(CLEAN_GATE, CLEAN_STRIDE, 8)
+
+    def _check_full_attention_pair(self, gate_path, stride_path, depth):
+        gate, stride = [yaml.safe_load(path.read_text()) for path in (gate_path, stride_path)]
+        if depth == 8:
+            self.assertEqual(gate["data"]["train_subset"], ["train-clean-100", "train-clean-360"])
+            self.assertEqual(gate["data"]["val_subset"], ["dev-clean"])
+            self.assertEqual(gate["data"]["test_subset"], "test-clean")
         for key in ("training", "trainer", "data", "decoding", "tokenizer", "seed"):
             self.assertEqual(gate[key], stride[key])
         self.assertNotEqual(gate["paths"]["exp_dir"], stride["paths"]["exp_dir"])
@@ -195,7 +214,7 @@ class MelRotaryTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(loss))
             loss.backward()
             layers = [a for a in module.model.modules() if isinstance(a, torch.nn.MultiheadAttention)]
-            self.assertEqual(len(layers), 4)
+            self.assertEqual(len(layers), depth)
             for attn in layers:
                 self.assertEqual((attn.embed_dim, attn.num_heads), (width, 4))
                 grad = attn.in_proj_weight.grad
