@@ -34,7 +34,7 @@ CLEAN_GATE = Path(
 )
 CLEAN_STRIDE = Path(
     "configs/server_word_460h_stride4_full_attention_rope_mel_"
-    "l8_d168_ctc_bf16_f192k_t10k_s42_e80.yaml"
+    "l8_d160_ctc_bf16_f192k_t10k_s42_e80.yaml"
 )
 
 
@@ -180,13 +180,13 @@ class MelRotaryTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("sentencepiece"), "Requires word BPE")
     def test_full_attention_training_pair(self):
-        self._check_full_attention_pair(FULL_GATE, FULL_STRIDE, 4)
+        self._check_full_attention_pair(FULL_GATE, FULL_STRIDE, 4, 168)
 
     @unittest.skipUnless(importlib.util.find_spec("sentencepiece"), "Requires word BPE")
     def test_clean_full_attention_training_pair(self):
-        self._check_full_attention_pair(CLEAN_GATE, CLEAN_STRIDE, 8)
+        self._check_full_attention_pair(CLEAN_GATE, CLEAN_STRIDE, 8, 160)
 
-    def _check_full_attention_pair(self, gate_path, stride_path, depth):
+    def _check_full_attention_pair(self, gate_path, stride_path, depth, stride_width):
         gate, stride = [yaml.safe_load(path.read_text()) for path in (gate_path, stride_path)]
         if depth == 8:
             self.assertEqual(gate["data"]["train_subset"], ["train-clean-100", "train-clean-360"])
@@ -201,7 +201,7 @@ class MelRotaryTests(unittest.TestCase):
         self.assertEqual(gate["data"]["max_padded_frames"], 192000)
         batch = Batch(torch.randn(3, 155, 80), torch.tensor([155, 130, 83], dtype=torch.int32),
                       torch.tensor([[3, 3], [4, 5], [2, 4000]]), torch.tensor([2, 2, 1]))
-        for cfg, width in ((gate, 128), (stride, 168)):
+        for cfg, width in ((gate, 128), (stride, stride_width)):
             self.assertIsNone(cfg["paths"]["from_checkpoint"])
             cfg["paths"]["global_stats_path"] = "assets/statistics/global_stats.json"
             module = LibriSpeechRNNTModule.from_config(cfg)

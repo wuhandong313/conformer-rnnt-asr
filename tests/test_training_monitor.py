@@ -50,7 +50,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(validation_summary([(20, 12), (30, 11.95), (40, 11.88)], .1)[1], 0)
 
     def test_clean_pair_metadata(self):
-        for model, width in (("projected_gate7", 128), ("stride4", 168)):
+        for model, width in (("projected_gate7", 128), ("stride4", 160)):
             config, = Path("configs").glob(f"server_word_460h_{model}_*_l8_d{width}_ctc_bf16_f192k_t10k_s42_e80.yaml")
             run = Run(model, config)
             self.assertEqual(run.recipe, dict(
