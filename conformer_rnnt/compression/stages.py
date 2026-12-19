@@ -63,7 +63,13 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
         mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
         if isinstance(mixer, dict) and mixer.get("type") == "coverage_gate":
             fraction = mixer.get("candidate_fraction")
-            if (set(mixer) != {"type", "candidate_fraction"}
+            if "dual_head" in mixer:
+                dims = mixer["dual_head"]
+                if (not isinstance(dims, dict)
+                        or set(dims) != {"hidden_dim", "weight_head_dim", "score_head_dim"}
+                        or any(type(value) is not int or value < 1 for value in dims.values())):
+                    raise ValueError("Coverage gate dual_head requires positive integer trunk and head widths")
+            if (set(mixer) - {"type", "candidate_fraction", "dual_head"}
                     or type(fraction) not in (int, float) or not 0 < fraction <= 1
                     or detector["type"] != "cosine_diff" or stage.get("window_size") != 7
                     or stage.get("weight_predictor_mode") != "frames_and_distances"
@@ -174,7 +180,8 @@ class CompressionSchedule(torch.nn.Module):
                 "input_domain": "model_mel_input" if stage["after_layer"] == 0 else "encoder",
             })
             if stage["mixer"]["type"] == "coverage_gate":
-                modules.append(CoverageGate(dim, stage["mixer"]["candidate_fraction"]))
+                mixer = stage["mixer"]
+                modules.append(CoverageGate(dim, mixer["candidate_fraction"], dual_head=mixer.get("dual_head")))
                 continue
             modules.append(NaturalPeakCompression(
                 detector=stage["detector"], mixer=stage["mixer"], feature_dim=dim,

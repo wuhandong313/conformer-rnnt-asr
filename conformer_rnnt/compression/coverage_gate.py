@@ -144,19 +144,41 @@ def gate_objective(nll: Tensor, phones: Tensor, log_prob: Tensor) -> Tensor:
     return nll.sum() + (policy - policy.detach())
 
 
+class DualHeadCoverageMixer(nn.Module):
+    """Share window features, then predict seven fusion logits and one retention score."""
+
+    def __init__(self, input_dim: int, hidden_dim: int, weight_head_dim: int, score_head_dim: int) -> None:
+        super().__init__()
+        self.shared = nn.Sequential(nn.Linear(input_dim, hidden_dim), nn.SiLU())
+        self.weight_head = nn.Sequential(
+            nn.Linear(hidden_dim, weight_head_dim), nn.SiLU(), nn.Linear(weight_head_dim, 7),
+        )
+        self.score_head = nn.Sequential(
+            nn.Linear(hidden_dim, score_head_dim), nn.SiLU(), nn.Linear(score_head_dim, 1),
+        )
+
+    def forward(self, features: Tensor) -> Tensor:
+        hidden = self.shared(features)
+        # CoverageGate applies the validity mask and softmax only to the first seven logits.
+        return torch.cat((self.weight_head(hidden), self.score_head(hidden)), dim=-1)
+
+
 class CoverageGate(nn.Module):
     """The detector sets the candidates, the gate selects outputs, and all
     original frames remain available to neighboring seven-frame windows.
     """
 
-    def __init__(self, feature_dim: int, candidate_fraction: float) -> None:
+    def __init__(
+        self, feature_dim: int, candidate_fraction: float, *, dual_head: Optional[dict] = None,
+    ) -> None:
         super().__init__()
         self.candidate_fraction = candidate_fraction
-        self.mixer = nn.Sequential(
-            nn.Linear(7 * feature_dim + 6, 32),
-            nn.ReLU(),
-            nn.Linear(32, 8),
-        )
+        input_dim = 7 * feature_dim + 6
+        if dual_head is None:
+            # Retain the original state-dict keys for single-head checkpoints.
+            self.mixer = nn.Sequential(nn.Linear(input_dim, 32), nn.ReLU(), nn.Linear(32, 8))
+        else:
+            self.mixer = DualHeadCoverageMixer(input_dim, **dual_head)
         self.record_indices = False
         self.last_indices = None
         self.policy_log_prob: Optional[Tensor] = None

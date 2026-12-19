@@ -243,8 +243,16 @@ def encoder_macs(model, trace):
                           and schedule[site]['mixer'].get('routing') == 'extrema_type')
         out['detector_dots'] += (n - 1) * width * (2 if routed_context else 1)
         if schedule[site]['mixer']['type'] == 'coverage_gate':
-            # Both heads are evaluated for every candidate before packing.
-            out['fusion_mlp'] += stage['candidates'] * ((7 * width + 6) * 32 + 32 * 8)
+            # Prediction precedes selection, so every candidate incurs the full MLP cost.
+            dims = schedule[site]['mixer'].get('dual_head')
+            if dims is None:
+                per_candidate = (7 * width + 6) * 32 + 32 * 8
+            else:
+                h = dims['hidden_dim']
+                per_candidate = ((7 * width + 6) * h
+                                 + (h + 7) * dims['weight_head_dim']
+                                 + (h + 1) * dims['score_head_dim'])
+            out['fusion_mlp'] += stage['candidates'] * per_candidate
             out['fusion_weighted_sum'] += k * 7 * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)
