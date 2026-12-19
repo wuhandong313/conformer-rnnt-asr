@@ -95,12 +95,15 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
         verbose=True,
     )
 
-    # Early stopping (config-driven; absent/disabled by default).
-    # patience counts validation checks — with val_check_interval=2000 that is
-    # roughly 2000*patience training steps without val_loss improvement.
+    # Legacy patience counts validation checks. With patience_epochs the
+    # minimum of all checks in a complete epoch counts once.
     callbacks = [val_ckpt, train_ckpt]
     es_cfg = training_cfg.get("early_stopping")
-    if es_cfg:
+    if es_cfg and "patience_epochs" in es_cfg:
+        from conformer_rnnt.epoch_stopping import EpochValidationStop
+
+        callbacks.insert(0, EpochValidationStop(**es_cfg))
+    elif es_cfg:
         callbacks.insert(
             0,
             EarlyStopping(

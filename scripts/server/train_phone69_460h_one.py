@@ -20,6 +20,7 @@ from pytorch_lightning.callbacks import Callback, ModelCheckpoint
 
 import train as train_entry
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
+from conformer_rnnt.epoch_stopping import EpochValidationStop
 from conformer_rnnt.checkpoint_utils import initialize_phone69_weights, select_phone69_resume_checkpoint
 from scripts.server.phone69_epoch_checkpoint import Phone69EpochCheckpoint
 
@@ -41,10 +42,11 @@ def main(config_path):
 
     model = LibriSpeechRNNTModule.from_config(config)
     trainer = train_entry.build_trainer(config)
+    stopper = next((c for c in trainer.callbacks if isinstance(c, EpochValidationStop)), None)
 
     candidates = []
     if paths.get('from_checkpoint'):
-        candidates.append(paths['from_checkpoint'])
+        candidates.append(str(Path(paths['from_checkpoint']).resolve(strict=True)))
     if os.environ.get("RESUME_LAST", "1") == "1":
         candidates.extend(glob.glob(os.path.join(checkpoint_dir, "last*.ckpt")))
         if config['model'].get('sequence_mode') == 'offline':
@@ -69,7 +71,9 @@ def main(config_path):
         'config_sha256': hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
         'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         'pid': os.getpid(), 'started_at': datetime.now(timezone.utc).isoformat(),
-        'epochs': config['training']['epochs'], 'early_stopping': False,
+        'epochs': config['training']['epochs'],
+        'early_stopping': config['training'].get('early_stopping') or False,
+        'min_epochs': config['training'].get('min_epochs', 0),
         'max_token_limit': config['data']['max_token_limit'],
         'train_subset': config['data']['train_subset'],
         'val_subset': config['data']['val_subset'], 'test_subset': config['data']['test_subset'],
@@ -88,6 +92,8 @@ def main(config_path):
         state['offline_native_definition'] = model.offline_native_definition
 
     def save_status(**updates):
+        if stopper:
+            updates['epoch_stopping'] = stopper.state_dict()
         state.update(updates, updated_at=datetime.now(timezone.utc).isoformat())
         temporary = state_path.with_suffix('.tmp')
         temporary.write_text(json.dumps(state, indent=2) + '\n')
@@ -139,12 +145,20 @@ def main(config_path):
         raise RuntimeError("Training ended without a best validation checkpoint")
 
     best_path = validation_checkpoints[0].best_model_path
+    best_score = float(validation_checkpoints[0].best_model_score)
+    if stopper and stopper.previous_best and stopper.previous_best['score'] <= best_score:
+        best_path = stopper.previous_best['path']
+        best_score = stopper.previous_best['score']
+    if not Path(best_path).is_file():
+        raise FileNotFoundError(best_path)
     marker_path = os.path.join(exp_dir, "best_checkpoint.txt")
     temporary_path = marker_path + ".tmp"
     with open(temporary_path, "w") as stream:
         stream.write(best_path + "\n")
     os.replace(temporary_path, marker_path)
-    save_status(status='trained', best_checkpoint=best_path, global_step=trainer.global_step)
+    save_status(status='trained', best_checkpoint=best_path, best_validation_loss=best_score,
+                stopped_early=bool(stopper and stopper.stopped_epoch and trainer.current_epoch < state['epochs']),
+                global_step=trainer.global_step)
     print("BEST_CKPT: {}".format(best_path), flush=True)
 
 
