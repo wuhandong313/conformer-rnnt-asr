@@ -48,8 +48,8 @@ training:
   min_epochs: 40
   early_stopping:
     monitor: Losses/val_loss
-    patience_epochs: 15
-    min_delta: 0.01
+    patience_epochs: 12
+    min_delta: 0.03
 data:
   sample_rate: 16000
   n_fft: 400

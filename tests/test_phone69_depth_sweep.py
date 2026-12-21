@@ -21,7 +21,12 @@ class DepthSweepTests(unittest.TestCase):
         for recipe, cfg in plan.items():
             with self.subTest(config=recipe):
                 self.assertEqual(cfg['data'], dict(gate['data'], max_token_limit=6500))
-                self.assertEqual(cfg['training'], dict(gate['training'], min_epochs=40))
+                already_started = sweep.RECIPES[recipe] == ('gate7_d128', 6)
+                patience, delta = (15, 0.01) if already_started else (12, 0.03)
+                stopping = dict(monitor='Losses/val_loss', patience_epochs=patience, min_delta=delta)
+                self.assertEqual(cfg['training'], dict(gate['training'], min_epochs=40, epochs=80,
+                                                       early_stopping=stopping))
+                self.assertEqual(cfg['trainer'].get('precision', '32-true'), '32-true')
                 self.assertEqual(cfg['seed'], 42)
                 self.assertIsNone(cfg['paths']['from_checkpoint'])
                 self.assertEqual(cfg['model']['position_encoding'], 'none')

@@ -33,7 +33,7 @@ def read_json(path):
 
 
 def load_plan():
-    """Match each reference architecture and require a common training protocol."""
+    """Keep the first Gate7 run intact and check the remaining nine against its protocol."""
     gate = yaml.safe_load(previous.FRESH.read_text())
     stride = yaml.safe_load(STRIDE.read_text())['model']
     plan = {}
@@ -50,7 +50,13 @@ def load_plan():
             raise ValueError(f'Unexpected architecture, initialization or destination: {recipe}')
         shared = {k: v for k, v in cfg.items() if k not in ('paths', 'model')}
         if not plan:
-            reference = shared
+            # Gate7 L06 was already training when the queue's stopping rule changed.
+            # Build the comparison copy without mutating the running recipe.
+            stopping = cfg['training']['early_stopping']
+            if (stopping['patience_epochs'], stopping['min_delta']) != (15, 0.01):
+                raise ValueError(f'Unexpected early stopping for the initial run: {recipe}')
+            queued_stop = dict(stopping, patience_epochs=12, min_delta=0.03)
+            reference = dict(shared, training=dict(cfg['training'], early_stopping=queued_stop))
         elif shared != reference:
             raise ValueError(f'Inconsistent training protocol: {recipe}')
         plan[recipe] = cfg
