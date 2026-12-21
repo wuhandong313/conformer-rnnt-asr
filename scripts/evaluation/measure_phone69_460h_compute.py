@@ -144,8 +144,11 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         if isinstance(module, Linear):
             module.register_forward_hook(linear_hook("fusion_mlp"))
     schedule = encoder.compression
-    for stage, definition in zip(getattr(schedule, "stages", ()),
-                                 getattr(schedule, "definitions", ()), strict=True):
+    stages = getattr(schedule, "stages", ())
+    definitions = getattr(schedule, "definitions", ())
+    if len(stages) != len(definitions):
+        raise ValueError("Compression stages do not match the architecture definitions")
+    for stage, definition in zip(stages, definitions):
         mixer = stage.mixer
         if getattr(mixer, "routing", "shared") == "extrema_type":
             summary = None
@@ -211,7 +214,9 @@ def validate_result(result, entry, audio, indices, provenance):
     if any(result.get(k) != v for k, v in expected.items()):
         raise ValueError(f"{entry['id']}: output provenance or coverage mismatch")
     totals = Counter()
-    for i, row in zip(indices, result["rows"], strict=True):
+    if len(result["rows"]) != len(indices):
+        raise ValueError(f"{entry['id']}: unexpected number of utterance rows")
+    for i, row in zip(indices, result["rows"]):
         if row["idx"] != i or row["uid"] != audio[i]["uid"]:
             raise ValueError(f"{entry['id']}: unexpected utterance at index {i}")
         if len(row["layer_frames"]) != 10 or min(row["layer_frames"]) <= 0:

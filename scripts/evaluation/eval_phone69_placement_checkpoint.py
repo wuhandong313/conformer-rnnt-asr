@@ -27,8 +27,11 @@ N_UTTS, N_PHONES = 2620, 189023
 
 
 def sha(path):
+    digest = hashlib.sha256()
     with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def verified(path, digest):
@@ -108,11 +111,13 @@ def summarize(rows, expected_uids, expected_phones=N_PHONES):
 def summarize_extrema_weights(stats):
     """Report corpus means by offset, with zeros at masked boundary positions."""
     kinds = ('fallback', 'peak_only', 'valley_only', 'peak_and_valley')
+    if any(len(item['counts']) != len(kinds) or len(item['sums']) != len(kinds)
+           for item in stats.values()):
+        raise ValueError('Expected one count and weight vector per center type')
     return [
         dict(after_layer=site, offsets=[-2, -1, 0, 1, 2],
              types={name: dict(centers=count, mean_weights=(weights / count).tolist() if count else None)
-                    for name, count, weights in zip(kinds, item['counts'].tolist(),
-                                                   item['sums'], strict=True)})
+                    for name, count, weights in zip(kinds, item['counts'].tolist(), item['sums'])})
         for site, item in sorted(stats.items())
     ]
 
@@ -171,7 +176,7 @@ def run(manifest_path, out):
     files = sorted(subset.glob('*/*/*.flac'), key=lambda file: file.stem)
     if len(audio) != N_UTTS or [p.stem for p in files] != [item['uid'] for item in audio]:
         raise ValueError('Test-clean inventory differs from the frozen corpus')
-    for path, item in zip(files, audio, strict=True):
+    for path, item in zip(files, audio):
         verified(path, item['sha256'])
         header = soundfile.info(path)
         if (header.frames, header.samplerate) != (item['samples'], item['sample_rate']):

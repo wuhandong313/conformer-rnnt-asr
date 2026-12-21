@@ -1,3 +1,4 @@
+import hashlib
 import sys
 import unittest
 from collections import Counter
@@ -12,12 +13,22 @@ from conformer_rnnt.compression.natural import NaturalPeakCompression
 from conformer_rnnt.compression.stages import CompressionSchedule
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/evaluation"))
-from eval_phone69_placement_checkpoint import summarize_extrema_weights
+from eval_phone69_placement_checkpoint import sha as placement_sha, summarize_extrema_weights
 from measure_phone69_460h_compute import COMPONENTS, observe, validate_result
 import run_phone69_460h_cpu_batch as timing
 
 
 class ComputeCounterTest(unittest.TestCase):
+    def test_fingerprints_and_incomplete_center_types(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'weights'
+            data = b'x' * (2**20 + 17)
+            p.write_bytes(data)
+            for digest in (placement_sha, timing.sha):
+                self.assertEqual(digest(p), hashlib.sha256(data).hexdigest())
+        with self.assertRaisesRegex(ValueError, "center type"):
+            summarize_extrema_weights({1: dict(counts=torch.zeros(4), sums=torch.zeros(3, 5))})
+
     def test_snapshot_and_live_timing_runner_are_fingerprinted_separately(self):
         key = str(Path(timing.__file__).resolve().relative_to(timing.ROOT))
         with TemporaryDirectory() as tmp:
@@ -105,7 +116,8 @@ class ComputeCounterTest(unittest.TestCase):
                       components_macs={k: counts.get(k, 0) for k in COMPONENTS}, total_major_macs=6,
                       gmac_per_audio_second=6e-9, provenance={})
         validate_result(result, entry, audio, [0], {})
-        for change in (dict(rows=[]), dict(rows=[dict(row, uid="b")]), dict(total_major_macs=5)):
+        for change in (dict(rows=[]), dict(rows=[row, row]), dict(rows=[dict(row, uid="b")]),
+                       dict(total_major_macs=5)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate_result(dict(result, **change), entry, audio, [0], {})
 
