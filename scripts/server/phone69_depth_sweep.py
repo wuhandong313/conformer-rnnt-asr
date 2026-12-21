@@ -21,6 +21,9 @@ from scripts.server.phone69_placement_supplement import now, save, sha
 AUDIT = ROOT / 'output/phone69_460h_depth_sweep_20261220'
 STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml')
 FROZEN = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml')
+STRIDE6 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_s42_e80.yaml')
+FROZEN_BF16 = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_bf16_b13000_s42_e20.yaml')
+STRIDE6_BF16 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_bf16_s42_e80.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
 FAMILIES = ('gate7_d128', 'stride4_d128')
 RECIPES = {
@@ -65,6 +68,22 @@ def load_plan():
     return plan
 
 
+def continuation_recipe(source, target):
+    """Whitelist the precision switch and the frozen-L1 training batch change."""
+    expected = yaml.safe_load(source.read_text())
+    paths = expected['paths']
+    paths.pop('initial_weights', None)
+    paths['from_checkpoint'] = str(Path(paths['exp_dir']) / 'checkpoints/bf16-source.ckpt')
+    expected['trainer']['precision'] = 'bf16-mixed'
+    if source == FROZEN:
+        expected['data']['phone69_batching'] = dict(max_padded_frames=144000, phone_bucket_width=8,
+                                                     validation_token_limit=expected['data']['max_token_limit'])
+        expected['data']['max_token_limit'] = 13000
+    if yaml.safe_load(target.read_text()) != expected:
+        raise ValueError(f'Unexpected change in BF16 continuation: {target}')
+    return expected
+
+
 def finished(recipe, cfg, resume=None):
     """Check both the best validation marker and the last complete training boundary."""
     folder = Path(cfg['paths']['exp_dir'])
@@ -77,12 +96,19 @@ def finished(recipe, cfg, resume=None):
     if resume:
         if (run['code_commit'] != resume['commit'] or run['resume_checkpoint'] != resume['checkpoint']
                 or any(run.get(k) != v for k, v in resume['metadata'].items())):
-            raise RuntimeError('Stride4 did not resume from the pinned epoch boundary')
+            raise RuntimeError(f'{recipe} did not resume from the pinned epoch boundary')
     elif run['resume_checkpoint']:
         raise RuntimeError(f'Unexpected resume: {recipe}')
-    if recipe == FROZEN:
-        initial = run.get('initial_weights') or {}
-        expected = dict(cfg['paths']['initial_weights'], source_step=136173, frozen_parameters=394880,
+    if recipe in (STRIDE6_BF16, FROZEN_BF16):
+        if (not resume or run.get('precision') != 'bf16-mixed' or run.get('joiner_dtype') != 'torch.bfloat16'
+                or run.get('rnnt_loss_input_dtype') != 'torch.float32' or run.get('initial_weights')):
+            raise RuntimeError(f'Invalid mixed precision continuation: {recipe}')
+        if recipe == FROZEN_BF16 and run.get('frozen_frontend_dtype') != 'torch.float32':
+            raise RuntimeError('Frozen input projection and first layer must stay in FP32')
+    if recipe in (FROZEN, FROZEN_BF16):
+        initial = (resume or run).get('initial_weights') or {}
+        expected = dict(yaml.safe_load(FROZEN.read_text())['paths']['initial_weights'],
+                        source_step=136173, frozen_parameters=394880,
                         trainable_parameters=3881902, new_gate_parameters=61160)
         if any(initial.get(k) != v for k, v in expected.items()) or epoch != 20:
             raise RuntimeError('Incorrect initialization or duration for frozen L1 fine-tuning')
@@ -134,32 +160,34 @@ def wait_for_nine(state):
 
 
 def check_resume(recipe, cfg, resume):
-    """The original entry point selects the newest checkpoint by mtime. Pin that choice."""
+    """Check the interrupted source and pinned boundary before either kind of resume."""
     repo = Path(resume['repo'])
     folder = Path(cfg['paths']['exp_dir'])
     last = Path(resume['checkpoint'])
     current = read_json(folder / 'run.json')
     metadata = resume['metadata']
+    source = Path(resume.get('source_config', recipe))
+    old_budget = yaml.safe_load(source.read_text())['data']['max_token_limit']
     if not (current['status'] == 'interrupted' and current['pid'] == resume['pid']
             and current['pid'] == int((folder / 'train.pid').read_text())
-            and current['config'] == str(recipe) == resume['config']
-            and current['config_sha256'] == sha(recipe) == sha(repo / recipe)
-            and current['code_commit'] == resume['commit']
-            and not current['resume_checkpoint'] and not current.get('initial_weights')
+            and current['config'] == str(source) and resume['config'] == str(recipe)
+            and current['config_sha256'] == sha(source) and sha(recipe) == sha(repo / recipe)
+            and current['code_commit'] == resume.get('source_commit', resume['commit'])
+            and not current['resume_checkpoint'] and current.get('initial_weights') == resume.get('initial_weights')
             and current['epoch_boundary_checkpoint'] == str(last)
             and current['epoch_boundary_metadata'] == metadata and metadata['resume_at_epoch_boundary']
             and current['global_step'] == metadata['resume_global_step']
-            and metadata['previous_max_token_limit'] == cfg['data']['max_token_limit']
+            and metadata['previous_max_token_limit'] == old_budget
             and 0 < metadata['resume_completed_epochs'] < cfg['training']['epochs']
             and last.parent == folder / 'checkpoints' and last.name.startswith('epoch-boundary-')
             and sha(last) == resume['sha256'] and not (folder / 'train.resume.json').exists()
             and subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() == resume['commit']
             and not subprocess.check_output(['git', 'status', '--porcelain', '-uall'], cwd=repo)):
-        raise RuntimeError('Changed Stride4 worktree, run or recovery point')
+        raise RuntimeError(f'Changed worktree, run or recovery point: {recipe}')
     for pattern in ('last*.ckpt', 'epoch-boundary-*.ckpt'):
         for other in last.parent.glob(pattern):
             if other != last and other.stat().st_mtime >= last.stat().st_mtime:
-                raise RuntimeError('Ambiguous or newer Stride4 checkpoint')
+                raise RuntimeError(f'Ambiguous or newer checkpoint: {recipe}')
 
 
 def run_one(recipe, cfg, lock, state, *, resume=None):
@@ -167,11 +195,20 @@ def run_one(recipe, cfg, lock, state, *, resume=None):
     repo = Path(resume['repo']) if resume else ROOT
     if resume:
         check_resume(recipe, cfg, resume)
+        if cfg['paths'].get('from_checkpoint'):
+            link = Path(cfg['paths']['from_checkpoint'])
+            boundary = Path(resume['checkpoint'])
+            if link != boundary.parent / 'bf16-source.ckpt':
+                raise RuntimeError('Unexpected resume link')
+            link.symlink_to(boundary.name)
+            if link.resolve(strict=True) != boundary:
+                raise RuntimeError('Checkpoint link does not resolve to the pinned boundary')
     else:
         folder.mkdir(exist_ok=False)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     cmd = [sys.executable, '-u', previous.TRAIN, str(recipe)]
-    env = dict(os.environ, RESUME_LAST='1' if resume else '0', CUDA_VISIBLE_DEVICES='0', PYTHONUNBUFFERED='1',
+    use_latest = resume and not cfg['paths'].get('from_checkpoint')
+    env = dict(os.environ, RESUME_LAST='1' if use_latest else '0', CUDA_VISIBLE_DEVICES='0', PYTHONUNBUFFERED='1',
                OMP_NUM_THREADS='8', MKL_NUM_THREADS='8', OPENBLAS_NUM_THREADS='8')
     if not resume:
         (folder / 'train.commit').write_text(commit + '\n')
@@ -241,18 +278,47 @@ def paused_handoff(plan, directory):
     return old['completed'], resume
 
 
-def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
+def bf16_handoff(plan, directory, commit):
+    """Retain the completed prefix and two separate optimizer-bearing recovery points."""
+    old = read_json(directory / 'queue_state.json')
+    paused = read_json(directory / 'paused_frozen.json')
+    run = paused['run']
+    stride = old['resume_plan']
+    if (old['active'] != str(FROZEN) or old['pid'] != run['pid'] or old['commit'] != run['code_commit']
+            or run['config'] != str(FROZEN) or run['status'] != 'interrupted' or not run['initial_weights']
+            or old['queued'][0] != stride['config'] or stride['config'] != str(STRIDE6)
+            or Path(f"/proc/{old['pid']}/cmdline").exists() or Path(f"/proc/{stride['pid']}/cmdline").exists()):
+        raise RuntimeError('Unexpected queue state for BF16 handoff')
+    check_archive(plan, dict(old, active=str(STRIDE6), queued=old['queued'][1:]))
+    priority = dict(config=str(FROZEN_BF16), repo=str(ROOT), commit=commit, source_config=str(FROZEN),
+                    source_commit=run['code_commit'], pid=run['pid'], checkpoint=run['epoch_boundary_checkpoint'],
+                    metadata=run['epoch_boundary_metadata'], sha256=paused['boundary_sha256'],
+                    initial_weights=run['initial_weights'])
+    deferred = dict(stride, config=str(STRIDE6_BF16), repo=str(ROOT), commit=commit,
+                    source_commit=stride['commit'], source_config=str(STRIDE6))
+    for item, epochs in ((priority, 1), (deferred, 6)):
+        if item['metadata']['resume_completed_epochs'] != epochs:
+            raise RuntimeError('Unexpected completed epoch count at precision switch')
+        recipe = Path(item['config'])
+        cfg = continuation_recipe(Path(item['source_config']), recipe)
+        check_resume(recipe, cfg, item)
+        if os.path.lexists(cfg['paths']['from_checkpoint']):
+            raise FileExistsError(cfg['paths']['from_checkpoint'])
+    return old['completed'], priority, deferred
+
+
+def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, bf16_after_pause=None):
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     pending, completed = list(map(str, RECIPES)), []
-    resume = priority_result = None
+    resume = priority_resume = priority_result = None
 
     def state(status, **kwargs):
         save(AUDIT / 'queue_state.json', dict(status=status, updated_at=now(), controller_pid=os.getpid(),
              commit=commit, queued=pending, completed=completed, resume_plan=resume,
-             priority_result=priority_result, **kwargs))
+             priority_resume=priority_resume, priority_result=priority_result, **kwargs))
 
     active = None
     try:
@@ -261,10 +327,17 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
             completed, adopt_first_pid = handoff(plan, adopt_queue)
         elif priority_after_pause is not None:
             completed, resume = paused_handoff(plan, priority_after_pause)
+        elif bf16_after_pause is not None:
+            completed, priority_resume, resume = bf16_handoff(plan, bf16_after_pause, commit)
         for record in completed:
             pending.pop(0)
             plan.pop(Path(record['config']))
-        if resume:
+        if priority_resume:
+            plan.pop(STRIDE6)
+            plan = {FROZEN_BF16: continuation_recipe(FROZEN, FROZEN_BF16),
+                    STRIDE6_BF16: continuation_recipe(STRIDE6, STRIDE6_BF16), **plan}
+            pending = list(map(str, plan))
+        elif resume:
             priority = yaml.safe_load(FROZEN.read_text())
             init = priority['paths']['initial_weights']
             if (not priority['training']['freeze_input_and_first_layer'] or priority['paths']['from_checkpoint']
@@ -275,7 +348,7 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
             pending.insert(0, str(FROZEN))
         first = next(iter(plan))
         for recipe, cfg in plan.items():
-            if resume and str(recipe) == resume['config']:
+            if any(item and str(recipe) == item['config'] for item in (resume, priority_resume)):
                 continue
             if recipe == first and adopt_first_pid is not None:
                 check_first_run(recipe, cfg, adopt_first_pid)
@@ -289,10 +362,13 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
         if resume:
             files.append(FROZEN)
+        if priority_resume:
+            files.extend([FROZEN_BF16, STRIDE6_BF16])
         hashes = {str(p): sha(p) for p in files}
         save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
                                              adopt_first_pid=adopt_first_pid, resume_plan=resume,
-                                             archived_queue=str(adopt_queue) if adopt_queue else None))
+                                             priority_resume=priority_resume,
+                                             archived_queue=str(adopt_queue or bf16_after_pause or '') or None))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
         if adopt_first_pid is None:
             state('waiting_for_lock')
@@ -318,6 +394,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
                 state('starting', active=active)
                 if recipe == FROZEN:
                     priority_result = run_one(recipe, cfg, lock, state)
+                elif recipe == FROZEN_BF16:
+                    priority_result = run_one(recipe, cfg, lock, state, resume=priority_resume)
                 elif resume and active == resume['config']:
                     completed.append(run_one(recipe, cfg, lock, state, resume=resume))
                 else:
@@ -336,4 +414,5 @@ if __name__ == '__main__':
     adoption.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
     adoption.add_argument('--adopt-queue', type=Path, help='Take over from a retired controller using its archived queue_state.json')
     adoption.add_argument('--priority-after-pause', type=Path, help='Insert frozen L1 before resuming the archived Stride4 run')
+    adoption.add_argument('--bf16-after-pause', type=Path, help='Resume frozen L1 and Stride4 from archived FP32 boundaries')
     main(**vars(parser.parse_args()))

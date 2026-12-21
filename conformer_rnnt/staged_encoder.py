@@ -1,5 +1,6 @@
 """Whole-utterance Conformer with explicitly positioned compression modules."""
 
+from contextlib import nullcontext
 from copy import deepcopy
 from typing import List, Optional, Tuple
 
@@ -30,6 +31,7 @@ class StagedConformerEncoder(torch.nn.Module):
     ) -> None:
         super().__init__()
         self.sequence_mode = "offline"
+        self.frozen_frontend_fp32 = False
         self.time_reduction_stride = time_reduction_stride
         dim = time_reduction_input_dim * time_reduction_stride
         self.input_linear = torch.nn.Linear(input_dim, time_reduction_input_dim, bias=False)
@@ -94,7 +96,11 @@ class StagedConformerEncoder(torch.nn.Module):
             encoder_lengths = self.compression.last_lengths["stages"][0]["output"]
         else:
             x, lengths = self.compression.at_layer(0, x, lengths)
-            x, lengths = self.time_reduction(self.input_linear(x), lengths)
+            if self.frozen_frontend_fp32:
+                with torch.autocast(device_type=x.device.type, enabled=False):
+                    x, lengths = self.time_reduction(self.input_linear(x.float()), lengths)
+            else:
+                x, lengths = self.time_reduction(self.input_linear(x), lengths)
             if self.time_reduction_stride == 1 and not self.compression.last_lengths["stages"]:
                 encoder_lengths = self.compression.last_lengths["input"]
             else:
@@ -120,13 +126,17 @@ class StagedConformerEncoder(torch.nn.Module):
             x = x.transpose(0, 1)
         else:
             for end, block in zip(self.block_ends, self.conformer_blocks):
-                if self.compression.has_gate and self.compression.execution_backend == "batched":
-                    # The first block sees padded Mel. A later block sees the
-                    # exact maximum output width already computed by Gate7.
-                    padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
-                    x = _masked_conformer(block, x, padding)
-                else:
-                    x, lengths = block(x, lengths)
+                frozen = self.frozen_frontend_fp32 and end == 1
+                with torch.autocast(device_type=x.device.type, enabled=False) if frozen else nullcontext():
+                    if self.compression.has_gate and self.compression.execution_backend == "batched":
+                        # The first block sees padded Mel. A later block sees the
+                        # exact maximum output width already computed by Gate7.
+                        padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
+                        x = _masked_conformer(block, x, padding)
+                    else:
+                        x, lengths = block(x, lengths)
+                if frozen:
+                    self.last_frozen_dtype = x.dtype
                 x, lengths = self.compression.at_layer(end, x, lengths)
         stages = self.compression.last_lengths["stages"]
         self.compression.last_lengths["output"] = (

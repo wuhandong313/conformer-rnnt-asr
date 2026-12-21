@@ -215,6 +215,33 @@ class LIBRISPEECH(Dataset):
 # ---------------------------------------------------------------------------
 
 
+def _cached_phone_batches(idx_target_lengths, offsets, token_limit, options, vocab, numel_limit):
+    """Group similar phone counts by Mel duration, bounding the full uncompressed joint."""
+    width = options["phone_bucket_width"]
+    frame_limit = options["max_padded_frames"]
+    order = sorted(idx_target_lengths, key=lambda pair: (pair[1] // width, offsets[pair[0]][1]), reverse=True)
+    batches, batch = [], []
+    tokens = time = labels = 0
+    for index, phones in order:
+        frames = offsets[index][1]
+        if (frames <= 0 or frames > frame_limit or phones > token_limit
+                or frames * (phones + 1) * vocab >= numel_limit):
+            raise ValueError(f"Phone69 utterance {index} exceeds a single-batch limit")
+        padded = (len(batch) + 1) * max(time, frames)
+        if batch and (tokens + phones > token_limit or padded > frame_limit
+                      or padded * max(labels, phones + 1) * vocab >= numel_limit):
+            batches.append(batch)
+            batch = []
+            tokens = time = labels = 0
+        batch.append(index)
+        tokens += phones
+        time = max(time, frames)
+        labels = max(labels, phones + 1)
+    if batch:
+        batches.append(batch)
+    return batches
+
+
 class CustomDataset(torch.utils.data.Dataset):
     """Sort LibriSpeech samples by target length and batch to max token count.
 
@@ -238,6 +265,7 @@ class CustomDataset(torch.utils.data.Dataset):
         hop_length: Waveform samples per Mel hop for indexed English data.
         encoder_stride: Offline time reduction factor for indexed English data.
         max_padded_frames: Optional CTC batch cap on padded Mel frame count.
+        phone69_batching: Optional Phone69 training limits using exact cached Mel frame counts.
     """
 
     def __init__(
@@ -252,6 +280,7 @@ class CustomDataset(torch.utils.data.Dataset):
         hop_length: int = 160,
         encoder_stride: int = 4,
         max_padded_frames: Optional[int] = None,
+        phone69_batching: Optional[dict] = None,
     ):
         super().__init__()
         self.base_dataset = base_dataset
@@ -274,6 +303,16 @@ class CustomDataset(torch.utils.data.Dataset):
         ]
 
         assert len(idx_target_lengths) > 0
+        if phone69_batching is not None:
+            if not getattr(sp_model, "is_phone_tokenizer", False) or not rnnt_vocab or not hasattr(base_dataset, "offsets"):
+                raise ValueError("Duration batching requires cached Phone69 RNN-T data")
+            self.batches = _cached_phone_batches(
+                idx_target_lengths, base_dataset.offsets, max_token_limit, phone69_batching, rnnt_vocab, numel_limit,
+            )
+            print(f"[CustomDataset:{base_dataset._url}] {len(self.batches)} cached Phone69 batches, "
+                  f"phones <= {max_token_limit}, padded frames <= {phone69_batching['max_padded_frames']}, "
+                  f"full-rate joint < {numel_limit:.3g}", flush=True)
+            return
 
         idx_target_lengths = sorted(
             idx_target_lengths, key=lambda x: x[1], reverse=True
@@ -556,6 +595,7 @@ class LibriSpeechRNNTModule(LightningModule):
         # Decoding
         beam_width: Optional[int] = None,
         freeze_input_and_first_layer: bool = False,
+        phone69_batching: Optional[dict] = None,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -592,6 +632,12 @@ class LibriSpeechRNNTModule(LightningModule):
                     or not all(phone69_mel_cache.values())):
                 raise ValueError("Phone69 Mel cache requires offline RNN-T, -ph labels, root and manifest_dir")
         self.phone69_mel_cache = phone69_mel_cache
+        if phone69_batching is not None:
+            if (not phone69_mel_cache or not isinstance(phone69_batching, dict)
+                    or set(phone69_batching) != {"max_padded_frames", "phone_bucket_width", "validation_token_limit"}
+                    or any(type(n) is not int or n <= 0 for n in phone69_batching.values())):
+                raise ValueError("Expected cached Phone69 data with positive frame, bucket and validation limits")
+        self.phone69_batching = phone69_batching
         self._stats_path = global_stats_path
         self.encoder_stride = time_reduction_stride
         self.is_phone_tokenizer = self.tokenizer.is_phone_tokenizer
@@ -681,6 +727,7 @@ class LibriSpeechRNNTModule(LightningModule):
                 raise ValueError("Frozen L1 requires a full-attention stride-1 Phone69 encoder with L1 Gate7")
             encoder.input_linear.requires_grad_(False).eval()
             encoder.conformer_blocks[0].requires_grad_(False).eval()
+            encoder.frozen_frontend_fp32 = True
 
         # ---- Optimizer & scheduler ----
         self.control_kind = (paper_control or {}).get("method")
@@ -907,6 +954,7 @@ class LibriSpeechRNNTModule(LightningModule):
             # Decoding
             beam_width=decoding_cfg.get("beam_width"),
             freeze_input_and_first_layer=training_cfg.get("freeze_input_and_first_layer", False),
+            phone69_batching=data_cfg.get("phone69_batching"),
         )
 
     # ------------------------------------------------------------------
@@ -1262,6 +1310,7 @@ class LibriSpeechRNNTModule(LightningModule):
                 CustomDataset(
                     self._dataset(subset),
                     max_token_limit=self.max_token_limit,
+                    phone69_batching=self.phone69_batching,
                     sp_model=self.sp_model,
                     rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
                     max_padded_frames=self.max_padded_frames,
@@ -1286,11 +1335,13 @@ class LibriSpeechRNNTModule(LightningModule):
         )
 
     def val_dataloader(self):
+        # Keep the original validation batches when training switches to larger, duration-aware batches.
+        validation_limit = (self.phone69_batching or {}).get("validation_token_limit", self.max_token_limit)
         dataset = torch.utils.data.ConcatDataset(
             [
                 CustomDataset(
                     self._dataset(subset),
-                    max_token_limit=self.max_token_limit,
+                    max_token_limit=validation_limit,
                     sp_model=self.sp_model,
                     rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
                     max_padded_frames=self.max_padded_frames,

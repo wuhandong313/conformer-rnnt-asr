@@ -77,6 +77,7 @@ def main(config_path):
         'early_stopping': config['training'].get('early_stopping') or False,
         'min_epochs': config['training'].get('min_epochs', 0),
         'max_token_limit': config['data']['max_token_limit'],
+        **({'phone69_batching': config['data']['phone69_batching']} if config['data'].get('phone69_batching') else {}),
         'train_subset': config['data']['train_subset'],
         'val_subset': config['data']['val_subset'], 'test_subset': config['data']['test_subset'],
         'tokenizer': config['tokenizer']['type'], 'resume_checkpoint': checkpoint_path,
@@ -104,15 +105,32 @@ def main(config_path):
     class ProgressState(Callback):
         def on_train_epoch_start(self, trainer, pl_module):
             self.epoch_start = time.monotonic()
+            self.frames = self.utterances = 0
             save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step)
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+            if config['data'].get('phone69_batching'):
+                # Reuse Gate7's existing CPU lengths without an additional CUDA synchronization.
+                lengths = pl_module.model.transcriber.compression.last_lengths['input']
+                self.frames += sum(lengths)
+                self.utterances += len(lengths)
             if trainer.global_step % 100 == 0:
-                compression = getattr(pl_module.model.transcriber, 'compression', None)
+                encoder = pl_module.model.transcriber
+                compression = getattr(encoder, 'compression', None)
                 observed = getattr(compression, 'last_lengths', None)
                 elapsed = time.monotonic() - self.epoch_start
                 updates = dict(epoch_elapsed_seconds=round(elapsed, 2),
                                epoch_steps_per_second=round((batch_idx + 1) / max(elapsed, 1e-6), 3))
+                if self.frames:
+                    updates.update(epoch_mel_frames=self.frames, epoch_utterances=self.utterances,
+                                   epoch_mel_frames_per_second=round(self.frames / max(elapsed, 1e-6), 1))
+                if hasattr(encoder, 'last_frozen_dtype'):
+                    updates['frozen_frontend_dtype'] = str(encoder.last_frozen_dtype)
+                if trainer.precision == 'bf16-mixed' and 'adam_moment_dtypes' not in state:
+                    updates['adam_moment_dtypes'] = sorted({
+                        str(values[key].dtype) for values in trainer.optimizers[0].state.values()
+                        for key in ('exp_avg', 'exp_avg_sq') if key in values
+                    })
                 if hasattr(pl_module, 'last_rnnt_dtypes'):
                     joiner, criterion = pl_module.last_rnnt_dtypes
                     updates.update(joiner_dtype=str(joiner), rnnt_loss_input_dtype=str(criterion))
