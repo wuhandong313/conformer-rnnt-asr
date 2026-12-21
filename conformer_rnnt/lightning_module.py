@@ -555,6 +555,7 @@ class LibriSpeechRNNTModule(LightningModule):
         rnnt_frames_per_char: float = 3.0,
         # Decoding
         beam_width: Optional[int] = None,
+        freeze_input_and_first_layer: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -670,6 +671,17 @@ class LibriSpeechRNNTModule(LightningModule):
         self.rnnt_group_numel_limit = rnnt_group_numel_limit
         self.rnnt_group_max_b = rnnt_group_max_b
 
+        self.freeze_input_and_first_layer = freeze_input_and_first_layer
+        if freeze_input_and_first_layer:
+            encoder = self.model.transcriber
+            if (decoder != "rnnt" or tokenizer_type != "phone69" or not self.has_gate
+                    or getattr(encoder, "block_sizes", None) != [1, 9]
+                    or time_reduction_stride != 1 or segment_attention is not None
+                    or position_encoding != "none" or len(compression_stages or []) != 1):
+                raise ValueError("Frozen L1 requires a full-attention stride-1 Phone69 encoder with L1 Gate7")
+            encoder.input_linear.requires_grad_(False).eval()
+            encoder.conformer_blocks[0].requires_grad_(False).eval()
+
         # ---- Optimizer & scheduler ----
         self.control_kind = (paper_control or {}).get("method")
         self.auxiliary = None
@@ -683,8 +695,9 @@ class LibriSpeechRNNTModule(LightningModule):
             self.auxiliary = AuxiliaryPhoneDecoders(encoding_dim, num_heads, ffn_dim, dropout,
                                                     atome_auxiliary["decoder_layers"], num_symbols + 1)
             optimizer = torch.optim.AdamW
+        parameters = self.model.parameters() if self.auxiliary is None else self.parameters()
         self.optimizer = optimizer(
-            self.model.parameters() if self.auxiliary is None else self.parameters(),
+            (p for p in parameters if p.requires_grad) if freeze_input_and_first_layer else parameters,
             lr=learning_rate,
             betas=adam_betas,
             eps=adam_eps,
@@ -777,6 +790,14 @@ class LibriSpeechRNNTModule(LightningModule):
         # ---- Decoding ----
         # A zero beam width selects the corresponding decoder's greedy path.
         self.beam_width = beam_width
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if mode and self.freeze_input_and_first_layer:
+            # Lightning re-enters training after validation. Keep dropout and BN frozen too.
+            self.model.transcriber.input_linear.eval()
+            self.model.transcriber.conformer_blocks[0].eval()
+        return self
 
     @staticmethod
     def _as_list(subset: Union[str, List[str]]) -> List[str]:
@@ -885,6 +906,7 @@ class LibriSpeechRNNTModule(LightningModule):
             rnnt_frames_per_char=float(data_cfg.get("rnnt_frames_per_char", 3.0)),
             # Decoding
             beam_width=decoding_cfg.get("beam_width"),
+            freeze_input_and_first_layer=training_cfg.get("freeze_input_and_first_layer", False),
         )
 
     # ------------------------------------------------------------------

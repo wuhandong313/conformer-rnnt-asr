@@ -20,6 +20,7 @@ from scripts.server.phone69_placement_supplement import now, save, sha
 
 AUDIT = ROOT / 'output/phone69_460h_depth_sweep_20261220'
 STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml')
+FROZEN = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
 FAMILIES = ('gate7_d128', 'stride4_d128')
 RECIPES = {
@@ -64,7 +65,7 @@ def load_plan():
     return plan
 
 
-def finished(recipe, cfg):
+def finished(recipe, cfg, resume=None):
     """Check both the best validation marker and the last complete training boundary."""
     folder = Path(cfg['paths']['exp_dir'])
     run = read_json(folder / 'run.json')
@@ -73,9 +74,22 @@ def finished(recipe, cfg):
     meta = run.get('epoch_boundary_metadata', {})
     best = Path(run.get('best_checkpoint') or '')
     last = Path(run.get('epoch_boundary_checkpoint') or '')
+    if resume:
+        if (run['code_commit'] != resume['commit'] or run['resume_checkpoint'] != resume['checkpoint']
+                or any(run.get(k) != v for k, v in resume['metadata'].items())):
+            raise RuntimeError('Stride4 did not resume from the pinned epoch boundary')
+    elif run['resume_checkpoint']:
+        raise RuntimeError(f'Unexpected resume: {recipe}')
+    if recipe == FROZEN:
+        initial = run.get('initial_weights') or {}
+        expected = dict(cfg['paths']['initial_weights'], source_step=136173, frozen_parameters=394880,
+                        trainable_parameters=3881902, new_gate_parameters=61160)
+        if any(initial.get(k) != v for k, v in expected.items()) or epoch != 20:
+            raise RuntimeError('Incorrect initialization or duration for frozen L1 fine-tuning')
+    elif run.get('initial_weights'):
+        raise RuntimeError(f'Unexpected initialization: {recipe}')
     if not (run['status'] == 'trained' and run['config'] == str(recipe)
-            and run['config_sha256'] == sha(recipe) and not run['resume_checkpoint']
-            and not run.get('initial_weights') and math.isfinite(run['best_validation_loss'])
+            and run['config_sha256'] == sha(recipe) and math.isfinite(run['best_validation_loss'])
             and training['min_epochs'] <= epoch <= training['epochs']
             and (epoch == training['epochs'] or run['epoch_stopping']['stopped_epoch'] == epoch)
             and meta.get('resume_at_epoch_boundary') and meta.get('resume_completed_epochs') == epoch
@@ -119,27 +133,62 @@ def wait_for_nine(state):
         time.sleep(30)
 
 
-def run_one(recipe, cfg, lock, state):
+def check_resume(recipe, cfg, resume):
+    """The original entry point selects the newest checkpoint by mtime. Pin that choice."""
+    repo = Path(resume['repo'])
     folder = Path(cfg['paths']['exp_dir'])
-    folder.mkdir(exist_ok=False)
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    last = Path(resume['checkpoint'])
+    current = read_json(folder / 'run.json')
+    metadata = resume['metadata']
+    if not (current['status'] == 'interrupted' and current['pid'] == resume['pid']
+            and current['pid'] == int((folder / 'train.pid').read_text())
+            and current['config'] == str(recipe) == resume['config']
+            and current['config_sha256'] == sha(recipe) == sha(repo / recipe)
+            and current['code_commit'] == resume['commit']
+            and not current['resume_checkpoint'] and not current.get('initial_weights')
+            and current['epoch_boundary_checkpoint'] == str(last)
+            and current['epoch_boundary_metadata'] == metadata and metadata['resume_at_epoch_boundary']
+            and current['global_step'] == metadata['resume_global_step']
+            and metadata['previous_max_token_limit'] == cfg['data']['max_token_limit']
+            and 0 < metadata['resume_completed_epochs'] < cfg['training']['epochs']
+            and last.parent == folder / 'checkpoints' and last.name.startswith('epoch-boundary-')
+            and sha(last) == resume['sha256'] and not (folder / 'train.resume.json').exists()
+            and subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip() == resume['commit']
+            and not subprocess.check_output(['git', 'status', '--porcelain', '-uall'], cwd=repo)):
+        raise RuntimeError('Changed Stride4 worktree, run or recovery point')
+    for pattern in ('last*.ckpt', 'epoch-boundary-*.ckpt'):
+        for other in last.parent.glob(pattern):
+            if other != last and other.stat().st_mtime >= last.stat().st_mtime:
+                raise RuntimeError('Ambiguous or newer Stride4 checkpoint')
+
+
+def run_one(recipe, cfg, lock, state, *, resume=None):
+    folder = Path(cfg['paths']['exp_dir'])
+    repo = Path(resume['repo']) if resume else ROOT
+    if resume:
+        check_resume(recipe, cfg, resume)
+    else:
+        folder.mkdir(exist_ok=False)
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
     cmd = [sys.executable, '-u', previous.TRAIN, str(recipe)]
-    env = dict(os.environ, RESUME_LAST='0', CUDA_VISIBLE_DEVICES='0', PYTHONUNBUFFERED='1',
+    env = dict(os.environ, RESUME_LAST='1' if resume else '0', CUDA_VISIBLE_DEVICES='0', PYTHONUNBUFFERED='1',
                OMP_NUM_THREADS='8', MKL_NUM_THREADS='8', OPENBLAS_NUM_THREADS='8')
-    (folder / 'train.commit').write_text(commit + '\n')
-    (folder / 'train.config.sha256').write_text(f'{sha(recipe)}  {recipe}\n')
-    with (folder / 'train.log').open('xb') as log:
-        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env, stdout=log, stderr=subprocess.STDOUT,
+    if not resume:
+        (folder / 'train.commit').write_text(commit + '\n')
+        (folder / 'train.config.sha256').write_text(f'{sha(recipe)}  {recipe}\n')
+    with (folder / 'train.log').open('ab' if resume else 'xb') as log:
+        child = subprocess.Popen(cmd, cwd=repo, stdin=subprocess.DEVNULL, env=env, stdout=log, stderr=subprocess.STDOUT,
                                  pass_fds=(lock.fileno(),))
     (folder / 'train.pid').write_text(f'{child.pid}\n')
-    save(folder / 'train.launch.json', dict(config=str(recipe), command=cmd, commit=commit,
-         pid=child.pid, start_utc=now(), sha256=sha(recipe), resume=False, epochs=cfg['training']['epochs'],
+    launch = 'train.resume.json' if resume else 'train.launch.json'
+    save(folder / launch, dict(config=str(recipe), command=cmd, commit=commit, resume_plan=resume,
+         pid=child.pid, start_utc=now(), sha256=sha(recipe), resume=bool(resume), epochs=cfg['training']['epochs'],
          precision=cfg['trainer'].get('precision', '32-true'),
          token_budget=cfg['data']['max_token_limit'], mel_cache=cfg['data']['phone69_mel_cache']))
     state('training', active=str(recipe), pid=child.pid)
     if child.wait() != 0:
         raise RuntimeError(f'Training exited with {child.returncode}, see {folder}/train.log')
-    return finished(recipe, cfg)
+    return finished(recipe, cfg, resume)
 
 
 def check_first_run(recipe, cfg, pid):
@@ -153,9 +202,8 @@ def check_first_run(recipe, cfg, pid):
         raise RuntimeError('First training run does not match the requested handoff')
 
 
-def handoff(plan, snapshot):
-    """Check the archived controller's completed prefix, live run and untouched suffix."""
-    old = read_json(snapshot)
+def check_archive(plan, old):
+    """Validate the original queue order and every completed depth before takeover."""
     recipes = list(plan)
     count = len(old['completed'])
     if (old['status'] != 'training' or count >= len(recipes)
@@ -167,31 +215,68 @@ def handoff(plan, snapshot):
     for recipe, record in zip(recipes, old['completed']):
         if finished(recipe, plan[recipe]) != record:
             raise RuntimeError(f'Archived completion changed: {recipe}')
-    check_first_run(recipes[count], plan[recipes[count]], old['pid'])
+    return recipes[count]
+
+
+def handoff(plan, snapshot):
+    old = read_json(snapshot)
+    recipe = check_archive(plan, old)
+    check_first_run(recipe, plan[recipe], old['pid'])
     return old['completed'], old['pid']
 
 
-def main(*, adopt_first_pid=None, adopt_queue=None):
+def paused_handoff(plan, directory):
+    record = read_json(directory / 'prepause.json')
+    old, run = record['queue'], record['run']
+    recipe = check_archive(plan, old)
+    if (RECIPES[recipe] != ('stride4_d128', 6) or old['pid'] != run['pid']
+            or run['status'] != 'training' or run['config'] != str(recipe)
+            or Path(f"/proc/{old['pid']}/cmdline").exists()
+            or run['global_step'] != run['epoch_boundary_metadata']['resume_global_step']):
+        raise RuntimeError('Expected a retired Stride4 L06 worker at an epoch boundary')
+    resume = dict(config=str(recipe), repo=str(directory.resolve() / 'stride4_source'),
+                  commit=run['code_commit'], pid=run['pid'], checkpoint=run['epoch_boundary_checkpoint'],
+                  sha256=record['boundary_sha256'], metadata=run['epoch_boundary_metadata'])
+    check_resume(recipe, plan[recipe], resume)
+    return old['completed'], resume
+
+
+def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None):
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     pending, completed = list(map(str, RECIPES)), []
+    resume = priority_result = None
 
     def state(status, **kwargs):
         save(AUDIT / 'queue_state.json', dict(status=status, updated_at=now(), controller_pid=os.getpid(),
-             commit=commit, queued=pending, completed=completed, **kwargs))
+             commit=commit, queued=pending, completed=completed, resume_plan=resume,
+             priority_result=priority_result, **kwargs))
 
     active = None
     try:
         plan = load_plan()
         if adopt_queue is not None:
             completed, adopt_first_pid = handoff(plan, adopt_queue)
-            for record in completed:
-                pending.pop(0)
-                plan.pop(Path(record['config']))
+        elif priority_after_pause is not None:
+            completed, resume = paused_handoff(plan, priority_after_pause)
+        for record in completed:
+            pending.pop(0)
+            plan.pop(Path(record['config']))
+        if resume:
+            priority = yaml.safe_load(FROZEN.read_text())
+            init = priority['paths']['initial_weights']
+            if (not priority['training']['freeze_input_and_first_layer'] or priority['paths']['from_checkpoint']
+                    or priority['training']['epochs'] != 20 or priority['training'].get('early_stopping')
+                    or sha(init['path']) != init['sha256']):
+                raise RuntimeError('Unexpected priority recipe or full-rate checkpoint')
+            plan = {FROZEN: priority, **plan}
+            pending.insert(0, str(FROZEN))
         first = next(iter(plan))
         for recipe, cfg in plan.items():
+            if resume and str(recipe) == resume['config']:
+                continue
             if recipe == first and adopt_first_pid is not None:
                 check_first_run(recipe, cfg, adopt_first_pid)
                 continue
@@ -202,9 +287,11 @@ def main(*, adopt_first_pid=None, adopt_queue=None):
                  'scripts/server/phone69_placement_supplement.py', 'scripts/server/phone69_stride_sweep.py',
                  Path(previous.__file__).relative_to(ROOT), Path(__file__).resolve().relative_to(ROOT)]
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
+        if resume:
+            files.append(FROZEN)
         hashes = {str(p): sha(p) for p in files}
         save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
-                                             adopt_first_pid=adopt_first_pid,
+                                             adopt_first_pid=adopt_first_pid, resume_plan=resume,
                                              archived_queue=str(adopt_queue) if adopt_queue else None))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
         if adopt_first_pid is None:
@@ -229,7 +316,12 @@ def main(*, adopt_first_pid=None, adopt_queue=None):
                         raise RuntimeError(f'Queued source or configuration changed: {path}')
                 active = pending.pop(0)
                 state('starting', active=active)
-                completed.append(run_one(recipe, cfg, lock, state))
+                if recipe == FROZEN:
+                    priority_result = run_one(recipe, cfg, lock, state)
+                elif resume and active == resume['config']:
+                    completed.append(run_one(recipe, cfg, lock, state, resume=resume))
+                else:
+                    completed.append(run_one(recipe, cfg, lock, state))
                 active = None
                 state('between_runs')
         state('complete')
@@ -243,4 +335,5 @@ if __name__ == '__main__':
     adoption = parser.add_mutually_exclusive_group()
     adoption.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
     adoption.add_argument('--adopt-queue', type=Path, help='Take over from a retired controller using its archived queue_state.json')
+    adoption.add_argument('--priority-after-pause', type=Path, help='Insert frozen L1 before resuming the archived Stride4 run')
     main(**vars(parser.parse_args()))

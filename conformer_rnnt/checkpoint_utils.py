@@ -42,6 +42,41 @@ def select_phone69_resume_checkpoint(paths, batch_budget, expected_definition=No
     return None, {}
 
 
+def _load_full_rate_backbone(model, checkpoint):
+    """Map the uncompressed 2+8 encoder onto 1+9, preserving global layer order."""
+    import re
+
+    source = checkpoint.get("offline_native_definition") or {}
+    target = model.offline_native_definition
+    common = ("sequence_mode", "tail_alignment", "stride", "input_projection", "encoding_dim", "num_heads", "ffn_dim")
+    if (source.get("version") != 1 or source.get("layers") != [2, 8] or source.get("filter") != "none"
+            or source.get("detector") is not None or source.get("mixer") is not None
+            or source.get("position_encoding", "none") != "none" or "segment_attention" in source
+            or any(source.get(k) != target[k] for k in common)):
+        raise ValueError("Expected an uncompressed stride-1 full-attention 2+8 checkpoint")
+    # There is no learned compression module in the source. Only these new
+    # weights keep their seeded initialization. Require every other key.
+    prefix = "model.transcriber.compression.stages.0.mixer."
+    fresh = {k: v for k, v in model.state_dict().items() if k.startswith(prefix)}
+    if not fresh:
+        raise ValueError("Expected a new Gate7 mixer")
+    mapped = {}
+    for key, value in checkpoint["state_dict"].items():
+        match = re.fullmatch(r"model\.transcriber\.conformer([12])\.conformer_layers\.(\d+)\.(.+)", key)
+        if match:
+            block, index, suffix = match.groups()
+            layer = int(index) + (2 if block == "2" else 0)
+            group, offset = (0, 0) if layer == 0 else (1, layer - 1)
+            key = f"model.transcriber.conformer_blocks.{group}.conformer_layers.{offset}.{suffix}"
+        if key in mapped or key in fresh:
+            raise ValueError(f"Duplicate or non-backbone source tensor: {key}")
+        mapped[key] = value
+    model.load_state_dict({**mapped, **fresh}, strict=True)
+    return dict(transferred_tensors=len(mapped), new_gate_parameters=sum(v.numel() for v in fresh.values()),
+                frozen_parameters=sum(p.numel() for p in model.parameters() if not p.requires_grad),
+                trainable_parameters=sum(p.numel() for p in model.parameters() if p.requires_grad))
+
+
 def initialize_phone69_weights(model, initial):
     """Initialize an offline experiment from verified weights, with a fresh optimizer."""
     from hashlib import sha256
@@ -59,12 +94,14 @@ def initialize_phone69_weights(model, initial):
         stream.seek(0)
         checkpoint = torch.load(stream, map_location="cpu", weights_only=False)
     model.validate_tokenizer_checkpoint(checkpoint)
+    metadata = {"path": str(path), "sha256": digest.hexdigest(), "source_step": checkpoint["global_step"]}
+    if getattr(model, "freeze_input_and_first_layer", False):
+        return dict(metadata, **_load_full_rate_backbone(model, checkpoint))
     expected = dict(model.offline_native_definition or {})
     segment = expected.pop("segment_attention", {})
     if not expected or expected != checkpoint.get("offline_native_definition"):
         raise ValueError("Initial weights must match the dense offline encoder and Gate configuration")
     state = checkpoint["state_dict"]
-    metadata = {"path": str(path), "sha256": digest.hexdigest(), "source_step": checkpoint["global_step"]}
     if segment.get("method") == "peak_centers":
         # Dense weights supply the entire backbone, including the L1 compressor.
         # Only the per-layer peak selectors keep their seeded initialization.
