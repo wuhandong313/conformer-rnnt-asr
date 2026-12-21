@@ -106,24 +106,34 @@ def main(config_path):
         def on_train_epoch_start(self, trainer, pl_module):
             self.epoch_start = time.monotonic()
             self.frames = self.utterances = 0
-            save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step)
+            save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step,
+                        epoch_elapsed_seconds=0, epoch_steps_per_second=0,
+                        epoch_utterances=0, epoch_utterances_per_second=0,
+                        epoch_mel_frames=None, epoch_mel_frames_per_second=None)
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-            if config['data'].get('phone69_batching'):
-                # Reuse Gate7's existing CPU lengths without an additional CUDA synchronization.
-                lengths = pl_module.model.transcriber.compression.last_lengths['input']
+            if not hasattr(batch, 'feature_lengths'):
+                return
+            encoder = pl_module.model.transcriber
+            compression = getattr(encoder, 'compression', None)
+            observed = getattr(compression, 'last_lengths', None)
+            # Shapes are available without waiting for the device. Gate7
+            # also has the original Mel counts in its existing CPU trace.
+            self.utterances += batch.feature_lengths.numel()
+            lengths = observed.get('input') if isinstance(observed, dict) else None
+            if isinstance(lengths, list) and 'stages' in observed:
                 self.frames += sum(lengths)
-                self.utterances += len(lengths)
-            if trainer.global_step % 100 == 0:
-                encoder = pl_module.model.transcriber
-                compression = getattr(encoder, 'compression', None)
-                observed = getattr(compression, 'last_lengths', None)
-                elapsed = time.monotonic() - self.epoch_start
+            if trainer.global_step % 100 == 0 or trainer.is_last_batch:
+                elapsed = max(time.monotonic() - self.epoch_start, 1e-6)
                 updates = dict(epoch_elapsed_seconds=round(elapsed, 2),
-                               epoch_steps_per_second=round((batch_idx + 1) / max(elapsed, 1e-6), 3))
+                               epoch_steps_per_second=round((batch_idx + 1) / elapsed, 3),
+                               epoch_utterances=self.utterances,
+                               epoch_utterances_per_second=round(self.utterances / elapsed, 2))
                 if self.frames:
-                    updates.update(epoch_mel_frames=self.frames, epoch_utterances=self.utterances,
-                                   epoch_mel_frames_per_second=round(self.frames / max(elapsed, 1e-6), 1))
+                    updates.update(epoch_mel_frames=self.frames,
+                                   epoch_mel_frames_per_second=round(self.frames / elapsed, 1))
+                if trainer.is_last_batch:
+                    updates['last_epoch_throughput'] = dict(epoch=trainer.current_epoch + 1, **updates)
                 if hasattr(encoder, 'last_frozen_dtype'):
                     updates['frozen_frontend_dtype'] = str(encoder.last_frozen_dtype)
                 if trainer.precision == 'bf16-mixed' and 'adam_moment_dtypes' not in state:

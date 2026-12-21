@@ -225,15 +225,24 @@ def run_one(recipe, cfg, lock, state, *, resume=None):
     return finished(recipe, cfg, resume)
 
 
-def check_first_run(recipe, cfg, pid):
+def check_first_run(recipe, cfg, pid, resume=None):
     """Identify the worker at the front of the remaining plan before taking its lock."""
     folder = Path(cfg['paths']['exp_dir'])
     run = read_json(folder / 'run.json')
     if not (pid > 0 and run['pid'] == pid == int((folder / 'train.pid').read_text())
             and run['status'] in ('training', 'trained') and run['config'] == str(recipe)
-            and run['config_sha256'] == sha(recipe) and not run['resume_checkpoint']
+            and run['config_sha256'] == sha(recipe)
+            and run['resume_checkpoint'] == (resume or {}).get('checkpoint')
             and not run.get('initial_weights')):
         raise RuntimeError('First training run does not match the requested handoff')
+    if resume:
+        launch = read_json(folder / 'train.resume.json')
+        if (recipe != STRIDE6 or resume['config'] != str(recipe)
+                or launch['pid'] != pid or launch['resume_plan'] != resume
+                or run['code_commit'] != resume['commit']
+                or sha(resume['checkpoint']) != resume['sha256']
+                or any(run.get(k) != v for k, v in resume['metadata'].items())):
+            raise RuntimeError('Resumed worker differs from its recorded handoff')
 
 
 def check_archive(plan, old):
@@ -255,8 +264,18 @@ def check_archive(plan, old):
 def handoff(plan, snapshot):
     old = read_json(snapshot)
     recipe = check_archive(plan, old)
-    check_first_run(recipe, plan[recipe], old['pid'])
-    return old['completed'], old['pid']
+    resume = old.get('resume_plan')
+    priority = old.get('priority_resume')
+    result = old.get('priority_result')
+    if any((resume, priority, result)):
+        # The active Stride4 worker runs from its own pinned checkout.
+        # Keep its boundary and the already completed fine-tune intact.
+        if not (resume and priority and result and recipe == STRIDE6
+                and priority['config'] == str(FROZEN_LARGE)
+                and result == finished(FROZEN_LARGE, continuation_recipe(FROZEN, FROZEN_LARGE), priority)):
+            raise RuntimeError('Missing or inconsistent priority training result')
+    check_first_run(recipe, plan[recipe], old['pid'], resume)
+    return old
 
 
 def paused_handoff(plan, directory):
@@ -319,7 +338,11 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
     try:
         plan = load_plan()
         if adopt_queue is not None:
-            completed, adopt_first_pid = handoff(plan, adopt_queue)
+            old = handoff(plan, adopt_queue)
+            completed, adopt_first_pid = old['completed'], old['pid']
+            resume = old.get('resume_plan')
+            priority_resume = old.get('priority_resume')
+            priority_result = old.get('priority_result')
         elif priority_after_pause is not None:
             completed, resume = paused_handoff(plan, priority_after_pause)
         elif batch_after_pause is not None:
@@ -327,10 +350,10 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
         for record in completed:
             pending.pop(0)
             plan.pop(Path(record['config']))
-        if priority_resume:
+        if priority_resume and not priority_result:
             plan = {FROZEN_LARGE: continuation_recipe(FROZEN, FROZEN_LARGE), **plan}
             pending = list(map(str, plan))
-        elif resume:
+        elif resume and not priority_result:
             priority = yaml.safe_load(FROZEN.read_text())
             init = priority['paths']['initial_weights']
             if (not priority['training']['freeze_input_and_first_layer'] or priority['paths']['from_checkpoint']
@@ -374,8 +397,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
                 # The original worker keeps this lock until exit, even after its
                 # controller retires. Require its normal completion before dispatch.
                 cfg = plan.pop(first)
-                check_first_run(first, cfg, adopt_first_pid)
-                completed.append(finished(first, cfg))
+                check_first_run(first, cfg, adopt_first_pid, resume)
+                completed.append(finished(first, cfg, resume))
                 active = None
                 state('between_runs')
             for recipe, cfg in plan.items():

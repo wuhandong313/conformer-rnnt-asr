@@ -81,14 +81,14 @@ class Phone69MixedPrecisionTests(unittest.TestCase):
         def original_block(block, x, padding):
             return block(x, (~padding).sum(1))[0]
 
-        for family in ("gate7", "stride4"):
-            with self.subTest(family=family):
+        for family, mixed in (("gate7", True), ("stride4", True), ("stride4", False)):
+            with self.subTest(family=family, mixed=mixed):
                 torch.manual_seed(53)
                 path = Path(f"configs/server_phone69_460h_depth_{family}_d128_l08_s42_e80.yaml")
                 encoder = conformer_rnnt_model_from_config(yaml.safe_load(path.read_text())).transcriber.eval()
                 x = torch.randn(3, 159, 80, requires_grad=True)
                 n = torch.tensor([159, 123, 69], dtype=torch.int32)
-                with torch.autocast("cpu", dtype=torch.bfloat16):
+                with torch.autocast("cpu", dtype=torch.bfloat16, enabled=mixed):
                     with patch("conformer_rnnt.encoder._masked_conformer", original_block), \
                             patch("conformer_rnnt.staged_encoder._masked_conformer", original_block):
                         ref, sizes = encoder(x, n)
@@ -99,6 +99,25 @@ class Phone69MixedPrecisionTests(unittest.TestCase):
                 baseline, = torch.autograd.grad(ref.float().square().sum(), x)
                 torch.testing.assert_close(dx, baseline)
                 self.assertEqual(dx[2, 69:].count_nonzero(), 0)
+
+    def test_fp32_gate7_reuses_the_single_length_transfer_for_diagnostics(self):
+        path = Path("configs/server_phone69_460h_depth_gate7_d128_l08_s42_e80.yaml")
+        encoder = conformer_rnnt_model_from_config(yaml.safe_load(path.read_text())).transcriber.eval()
+        lengths = torch.tensor([159, 81, 33], dtype=torch.int32)
+        shapes = []
+        tolist = torch.Tensor.tolist
+
+        def trace(tensor):
+            shapes.append(tuple(tensor.shape))
+            return tolist(tensor)
+
+        with torch.no_grad(), patch.object(torch.Tensor, "tolist", trace):
+            _, sizes = encoder(torch.randn(3, 159, 80), lengths)
+        self.assertEqual(shapes, [(4, 3)])
+        stats = encoder.compression.last_lengths
+        for key in ("input", "encoder_input"):
+            self.assertEqual(stats[key], lengths.tolist())
+        self.assertEqual(stats["output"], sizes.tolist())
 
     def test_both_families_use_real_fp32_loss_and_receive_gradients(self):
         for family in ("gate7", "stride4"):

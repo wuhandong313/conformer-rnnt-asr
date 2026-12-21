@@ -81,9 +81,16 @@ class StagedConformerEncoder(torch.nn.Module):
             and len(self.compression.stages) == 1 and input.device.type != "mps" and input.size(1) > 0
             and not self.compression.record_indices
         )
-        self.compression.start_batch(lengths, device_padded=device_padded)
-        valid = torch.arange(input.size(1), device=input.device)[None, :] < lengths[:, None]
-        x = input.masked_fill(~valid[:, :, None], 0.0)
+        # The L1 Gate7 receives the original Mel lengths. Its single batched
+        # transfer already includes them, so do not synchronize before L1.
+        reuse_gate_input = (
+            self.time_reduction_stride == 1 and self.compression.execution_backend == "batched"
+            and self.compression.has_gate and len(self.compression.stages) == 1
+            and self.compression.definitions[0]["after_layer"] == 1
+        )
+        self.compression.start_batch(lengths, device_padded=device_padded, defer_input_lengths=reuse_gate_input)
+        input_padding = torch.arange(input.size(1), device=input.device)[None, :] >= lengths[:, None]
+        x = input.masked_fill(input_padding[:, :, None], 0.0)
         centers = None
         if self.compression.after_projection:
             if self.rotary_mel:
@@ -131,7 +138,10 @@ class StagedConformerEncoder(torch.nn.Module):
                     if self.compression.has_gate and self.compression.execution_backend == "batched":
                         # The first block sees padded Mel. A later block sees the
                         # exact maximum output width already computed by Gate7.
-                        padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
+                        if reuse_gate_input and end == 1:
+                            padding = input_padding
+                        else:
+                            padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
                         x = _masked_conformer(block, x, padding)
                     else:
                         x, lengths = block(x, lengths)
@@ -139,6 +149,9 @@ class StagedConformerEncoder(torch.nn.Module):
                     self.last_frozen_dtype = x.dtype
                 x, lengths = self.compression.at_layer(end, x, lengths)
         stages = self.compression.last_lengths["stages"]
+        if reuse_gate_input:
+            self.compression.last_lengths["input"] = stages[0]["input"]
+            self.compression.last_lengths["encoder_input"] = stages[0]["input"]
         self.compression.last_lengths["output"] = (
             stages[-1]["output"] if stages and stages[-1]["after_layer"] > 0 else encoder_lengths
         )

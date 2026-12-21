@@ -237,6 +237,71 @@ class DepthSweepTests(unittest.TestCase):
             finally:
                 os.umask(mask)
 
+    def test_take_over_resumed_stride_preserves_priority_result_and_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = sweep.load_plan()
+            first, stride, *pending = plan
+            for recipe, cfg in plan.items():
+                cfg['paths']['exp_dir'] = str(root / recipe.stem)
+            folder = root / stride.stem
+            folder.mkdir()
+            checkpoint = folder / 'boundary.ckpt'
+            checkpoint.write_bytes(b'pinned')
+            resume = dict(config=str(stride), checkpoint=str(checkpoint), sha256=sweep.sha(checkpoint),
+                          commit='initial', metadata=dict(resume_global_step=15186, resume_completed_epochs=6))
+            (folder / 'train.pid').write_text('124\n')
+            sweep.save(folder / 'train.resume.json', dict(pid=124, resume_plan=resume))
+            run = dict(pid=124, config=str(stride), config_sha256=sweep.sha(stride), status='training',
+                       code_commit='initial', resume_checkpoint=str(checkpoint), **resume['metadata'])
+            sweep.save(folder / 'run.json', run)
+            snapshot = root / 'archive.json'
+            priority = dict(config=str(sweep.FROZEN_LARGE), epoch=20)
+            completed = [dict(config=str(first))]
+            old = dict(status='training', controller_pid=99999999, active=str(stride), pid=124,
+                       completed=completed, queued=list(map(str, pending)), resume_plan=resume,
+                       priority_resume=dict(config=str(sweep.FROZEN_LARGE)), priority_result=priority)
+
+            def finish(recipe, cfg, restored=None):
+                if recipe == first:
+                    return completed[0]
+                if recipe == sweep.FROZEN_LARGE:
+                    self.assertEqual(restored, old['priority_resume'])
+                    return priority
+                self.assertEqual(recipe, stride)
+                self.assertEqual(restored, resume)
+                return dict(config=str(stride))
+
+            def release_worker(*args):
+                state = sweep.read_json(root / 'audit/queue_state.json')
+                for key in ('active', 'pid', 'queued', 'completed', 'resume_plan', 'priority_resume', 'priority_result'):
+                    self.assertEqual(state[key], old[key])
+                sweep.save(folder / 'run.json', dict(run, status='trained'))
+
+            mask = os.umask(0o077)
+            try:
+                with patch.object(sweep, 'AUDIT', root / 'audit'), patch.object(sweep.previous, 'LOCK', root / 'lock'), \
+                        patch.object(sweep, 'load_plan', return_value=plan), \
+                        patch.object(sweep, 'wait_for_nine', return_value={}), \
+                        patch.object(sweep.fcntl, 'flock', side_effect=release_worker), \
+                        patch.object(sweep, 'finished', side_effect=finish), \
+                        patch.object(sweep.previous, 'wait_gpu'), \
+                        patch.object(sweep, 'run_one', side_effect=lambda path, *_: dict(config=str(path))) as start:
+                    for update in (dict(resume_plan=dict(resume, sha256='wrong')),
+                                   dict(priority_result=None), dict(priority_result=dict(priority, epoch=19))):
+                        sweep.save(snapshot, dict(old, **update))
+                        with self.assertRaises(RuntimeError):
+                            sweep.handoff(plan, snapshot)
+                    sweep.save(snapshot, old)
+                    sweep.main(adopt_queue=snapshot)
+                    self.assertEqual([call.args[0] for call in start.call_args_list], pending)
+                    state = sweep.read_json(root / 'audit/queue_state.json')
+                    self.assertEqual(state['status'], 'complete')
+                    self.assertEqual(state['priority_result'], priority)
+                    self.assertEqual([r['config'] for r in state['completed']], list(map(str, sweep.RECIPES)))
+            finally:
+                os.umask(mask)
+
     def test_require_valid_early_stop_and_epoch_boundary(self):
         recipe, cfg = next(iter(sweep.load_plan().items()))
         with tempfile.TemporaryDirectory() as tmp:

@@ -246,10 +246,12 @@ class ConformerEncoder(torch.nn.Module):
             return self.output_norm(self.output_linear(x.transpose(0, 1))), lengths
         if self.position_encoding is not None:
             x = self.position_encoding(x, lengths)
-        if self.compression.passthrough and x.dtype == torch.bfloat16:
+        if self.compression.passthrough and (
+            x.dtype == torch.bfloat16 or (self.time_reduction_stride == 4 and self.position_encoding is None)
+        ):
             # Without compression the second block uses the exact same mask.
             # Avoid two max(lengths).item() calls and a no-op compressor's
-            # lengths.tolist() on the mixed-precision training path.
+            # lengths.tolist() for the FP32 depth sweep as well as BF16.
             padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
             x = _masked_conformer(self.conformer1, x, padding)
             x = _masked_conformer(self.conformer2, x, padding)

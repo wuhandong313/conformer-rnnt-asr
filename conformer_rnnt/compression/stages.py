@@ -207,9 +207,10 @@ class CompressionSchedule(torch.nn.Module):
         """Backend chosen for all stages at construction time."""
         return self._execution_backend
 
-    def start_batch(self, lengths, *, device_padded=False):
+    def start_batch(self, lengths, *, device_padded=False, defer_input_lengths=False):
         self.device_padded = device_padded
-        self.last_lengths = {"input": lengths if device_padded else lengths.tolist(), "stages": []}
+        sizes = lengths if device_padded or defer_input_lengths else lengths.tolist()
+        self.last_lengths = {"input": sizes, "stages": []}
         self.last_indices = [] if self.record_indices else None
 
     def at_layer(self, layer, frames, lengths, *, return_positions=False):
