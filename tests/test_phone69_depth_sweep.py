@@ -26,11 +26,16 @@ class DepthSweepTests(unittest.TestCase):
                 stopping = dict(monitor='Losses/val_loss', patience_epochs=patience, min_delta=delta)
                 self.assertEqual(cfg['training'], dict(gate['training'], min_epochs=40, epochs=80,
                                                        early_stopping=stopping))
-                self.assertEqual(cfg['trainer'].get('precision', '32-true'), '32-true')
+                family, depth = sweep.RECIPES[recipe]
+                expected = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='bf16-mixed')
+                self.assertEqual(cfg['trainer'], expected)
+                if family == 'gate7_d128':
+                    self.assertEqual(cfg['model']['compression'].get('execution_backend', 'reference'),
+                                     'reference' if depth == 6 else 'batched')
                 self.assertEqual(cfg['seed'], 42)
                 self.assertIsNone(cfg['paths']['from_checkpoint'])
                 self.assertEqual(cfg['model']['position_encoding'], 'none')
-                for key in ('trainer', 'tokenizer', 'decoding'):
+                for key in ('tokenizer', 'decoding'):
                     self.assertEqual(cfg[key], gate[key])
                 for key in ('predictor', 'joiner', 'ffn_dim', 'num_heads', 'dropout', 'encoding_dim',
                             'depthwise_conv_kernel_size', 'decoder', 'sequence_mode'):
@@ -61,6 +66,7 @@ class DepthSweepTests(unittest.TestCase):
                 mixers = [m for m in encoder.modules() if isinstance(m, DualHeadCoverageMixer)]
                 self.assertEqual(len(mixers), int(gate))
                 if gate:
+                    self.assertEqual(encoder.compression.stages[0].batched_plan, n > 6)
                     linears = [m for m in mixers[0].modules() if isinstance(m, torch.nn.Linear)]
                     self.assertEqual([(m.in_features, m.out_features) for m in linears],
                                      [(902, 64), (64, 32), (32, 7), (64, 16), (16, 1)])
@@ -177,6 +183,59 @@ class DepthSweepTests(unittest.TestCase):
                         self.assertEqual(flock.call_count, int(mode != 'wrong_pid'))
                 finally:
                     os.umask(old_mask)
+
+    def test_mid_sweep_handoff_rechecks_finished_prefix_and_does_not_restart_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = sweep.load_plan()
+            first, active, *pending = plan
+            for recipe, cfg in plan.items():
+                cfg['paths']['exp_dir'] = str(root / recipe.stem)
+            folder = root / active.stem
+            folder.mkdir()
+            (folder / 'train.pid').write_text('124\n')
+            run = dict(config=str(active), config_sha256=sweep.sha(active), pid=124, status='training',
+                       resume_checkpoint=None)
+            sweep.save(folder / 'run.json', run)
+            snapshot = root / 'archived.json'
+            record = dict(config=str(first), epoch=80, global_step=202480)
+            old = dict(controller_pid=99999999, pid=124, active=str(active), status='training',
+                       completed=[record], queued=list(map(str, pending)))
+            sweep.save(snapshot, old)
+            audit = root / 'audit'
+
+            def release_worker(lock, operation):
+                state = sweep.read_json(audit / 'queue_state.json')
+                self.assertEqual(state['completed'], [record])
+                self.assertEqual(state['active'], str(active))
+                self.assertEqual(state['pid'], 124)
+                self.assertEqual(state['queued'], old['queued'])
+                sweep.save(folder / 'run.json', dict(run, status='trained'))
+
+            with patch.object(sweep, 'finished', return_value=record):
+                for change in [dict(pid=125), dict(queued=[]), dict(active=str(first)),
+                               dict(completed=[dict(record, epoch=79)]), dict(status='failed')]:
+                    sweep.save(snapshot, dict(old, **change))
+                    with self.assertRaises(RuntimeError):
+                        sweep.handoff(plan, snapshot)
+            sweep.save(snapshot, old)
+            mask = os.umask(0o077)
+            try:
+                with patch.object(sweep, 'AUDIT', audit), patch.object(sweep.previous, 'LOCK', root / 'lock'), \
+                        patch.object(sweep, 'load_plan', return_value=plan), \
+                        patch.object(sweep, 'wait_for_nine', return_value={}), \
+                        patch.object(sweep.fcntl, 'flock', side_effect=release_worker), \
+                        patch.object(sweep, 'finished', side_effect=[record, dict(config=str(active))]), \
+                        patch.object(sweep.previous, 'wait_gpu'), \
+                        patch.object(sweep, 'run_one', side_effect=lambda path, *_: dict(config=str(path))) as start:
+                    sweep.main(adopt_queue=snapshot)
+                    self.assertEqual([call.args[0] for call in start.call_args_list], pending)
+                    state = sweep.read_json(audit / 'queue_state.json')
+                    self.assertEqual(state['status'], 'complete')
+                    self.assertEqual([r['config'] for r in state['completed']], list(map(str, sweep.RECIPES)))
+                    self.assertEqual(sweep.read_json(snapshot), old)
+            finally:
+                os.umask(mask)
 
     def test_require_valid_early_stop_and_epoch_boundary(self):
         recipe, cfg = next(iter(sweep.load_plan().items()))

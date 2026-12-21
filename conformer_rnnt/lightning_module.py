@@ -1004,7 +1004,14 @@ class LibriSpeechRNNTModule(LightningModule):
         src_lengths = torch.clamp(src_lengths, max=max_time).to(torch.int32)
         target_lengths = batch.target_lengths.to(torch.int32)
 
-        loss = self._rnnt_loss(output, batch.targets, src_lengths, target_lengths)
+        # The torchaudio transducer kernel cannot consume BF16 logits. Keep
+        # the dynamic program and the Gate7 policy objective in FP32 even
+        # when Lightning autocasts the encoder, predictor and joiner.
+        with torch.autocast(device_type=output.device.type, enabled=False):
+            joiner_dtype = output.dtype
+            output = output.float()
+            self.last_rnnt_dtypes = (joiner_dtype, output.dtype)
+            loss = self._rnnt_loss(output, batch.targets, src_lengths, target_lengths)
         # reduction="sum": `loss` is a whole-batch sum. Batching is dynamic
         # (batch_size=None, and the collate can drop over-limit batches), so a
         # plain mean-over-batches swings tens of percent between validations

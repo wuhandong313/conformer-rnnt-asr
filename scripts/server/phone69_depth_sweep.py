@@ -33,7 +33,7 @@ def read_json(path):
 
 
 def load_plan():
-    """Keep the first Gate7 run intact and check the remaining nine against its protocol."""
+    """Preserve both FP32 six-layer runs and pair the remaining BF16 recipes."""
     gate = yaml.safe_load(previous.FRESH.read_text())
     stride = yaml.safe_load(STRIDE.read_text())['model']
     plan = {}
@@ -42,22 +42,23 @@ def load_plan():
         folder = Path(gate['paths']['exp_dir']).with_name(recipe.stem.replace('server_', 'exp_', 1))
         if family == 'gate7_d128':
             model = dict(gate['model'], num_layers=depth)
+            if depth > 6:
+                model['compression'] = dict(model['compression'], execution_backend='batched')
         else:
             model = dict(stride, num_layers_block2=depth - 2, decoder='rnnt', position_encoding='none')
         if (model['time_reduction_input_dim'] * model['time_reduction_stride'] != 128
                 or cfg['paths'] != dict(gate['paths'], exp_dir=str(folder), from_checkpoint=None)
                 or cfg['paths'].get('initial_weights') or cfg['model'] != model or model['position_encoding'] != 'none'):
             raise ValueError(f'Unexpected architecture, initialization or destination: {recipe}')
-        shared = {k: v for k, v in cfg.items() if k not in ('paths', 'model')}
-        if not plan:
-            # Gate7 L06 was already training when the queue's stopping rule changed.
-            # Build the comparison copy without mutating the running recipe.
-            stopping = cfg['training']['early_stopping']
-            if (stopping['patience_epochs'], stopping['min_delta']) != (15, 0.01):
-                raise ValueError(f'Unexpected early stopping for the initial run: {recipe}')
-            queued_stop = dict(stopping, patience_epochs=12, min_delta=0.03)
-            reference = dict(shared, training=dict(cfg['training'], early_stopping=queued_stop))
-        elif shared != reference:
+        # Only Gate7 L06 started under the previous stopping rule.
+        stopping = gate['training']['early_stopping']
+        if plan:
+            stopping = dict(stopping, patience_epochs=12, min_delta=0.03)
+        trainer = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='bf16-mixed')
+        expected = dict(gate, paths=cfg['paths'], model=model, trainer=trainer,
+                        training=dict(gate['training'], min_epochs=40, early_stopping=stopping),
+                        data=dict(gate['data'], max_token_limit=6500))
+        if cfg != expected:
             raise ValueError(f'Inconsistent training protocol: {recipe}')
         plan[recipe] = cfg
     return plan
@@ -133,6 +134,7 @@ def run_one(recipe, cfg, lock, state):
     (folder / 'train.pid').write_text(f'{child.pid}\n')
     save(folder / 'train.launch.json', dict(config=str(recipe), command=cmd, commit=commit,
          pid=child.pid, start_utc=now(), sha256=sha(recipe), resume=False, epochs=cfg['training']['epochs'],
+         precision=cfg['trainer'].get('precision', '32-true'),
          token_budget=cfg['data']['max_token_limit'], mel_cache=cfg['data']['phone69_mel_cache']))
     state('training', active=str(recipe), pid=child.pid)
     if child.wait() != 0:
@@ -141,7 +143,7 @@ def run_one(recipe, cfg, lock, state):
 
 
 def check_first_run(recipe, cfg, pid):
-    """Identify the existing first worker before waiting on its inherited serial lock."""
+    """Identify the worker at the front of the remaining plan before taking its lock."""
     folder = Path(cfg['paths']['exp_dir'])
     run = read_json(folder / 'run.json')
     if not (pid > 0 and run['pid'] == pid == int((folder / 'train.pid').read_text())
@@ -151,7 +153,25 @@ def check_first_run(recipe, cfg, pid):
         raise RuntimeError('First training run does not match the requested handoff')
 
 
-def main(*, adopt_first_pid=None):
+def handoff(plan, snapshot):
+    """Check the archived controller's completed prefix, live run and untouched suffix."""
+    old = read_json(snapshot)
+    recipes = list(plan)
+    count = len(old['completed'])
+    if (old['status'] != 'training' or count >= len(recipes)
+            or old['active'] != str(recipes[count])
+            or old['queued'] != list(map(str, recipes[count + 1:]))):
+        raise RuntimeError('Archived queue does not match the remaining sweep')
+    if Path(f"/proc/{old['controller_pid']}/cmdline").exists():
+        raise RuntimeError('Previous controller has not retired')
+    for recipe, record in zip(recipes, old['completed']):
+        if finished(recipe, plan[recipe]) != record:
+            raise RuntimeError(f'Archived completion changed: {recipe}')
+    check_first_run(recipes[count], plan[recipes[count]], old['pid'])
+    return old['completed'], old['pid']
+
+
+def main(*, adopt_first_pid=None, adopt_queue=None):
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
@@ -165,6 +185,11 @@ def main(*, adopt_first_pid=None):
     active = None
     try:
         plan = load_plan()
+        if adopt_queue is not None:
+            completed, adopt_first_pid = handoff(plan, adopt_queue)
+            for record in completed:
+                pending.pop(0)
+                plan.pop(Path(record['config']))
         first = next(iter(plan))
         for recipe, cfg in plan.items():
             if recipe == first and adopt_first_pid is not None:
@@ -172,14 +197,15 @@ def main(*, adopt_first_pid=None):
                 continue
             if os.path.lexists(cfg['paths']['exp_dir']):
                 raise FileExistsError(cfg['paths']['exp_dir'])
-        files = [*plan, previous.FRESH, STRIDE, previous.TRAIN, 'train.py', 'common.py', 'phone69_tokenizer.py',
+        files = [*RECIPES, previous.FRESH, STRIDE, previous.TRAIN, 'train.py', 'common.py', 'phone69_tokenizer.py',
                  'word_bpe_tokenizer.py', 'configs/phone69_vocab.json', 'scripts/server/phone69_epoch_checkpoint.py',
                  'scripts/server/phone69_placement_supplement.py', 'scripts/server/phone69_stride_sweep.py',
                  Path(previous.__file__).relative_to(ROOT), Path(__file__).resolve().relative_to(ROOT)]
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
         hashes = {str(p): sha(p) for p in files}
         save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
-                                             adopt_first_pid=adopt_first_pid))
+                                             adopt_first_pid=adopt_first_pid,
+                                             archived_queue=str(adopt_queue) if adopt_queue else None))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
         if adopt_first_pid is None:
             state('waiting_for_lock')
@@ -214,5 +240,7 @@ def main(*, adopt_first_pid=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
+    adoption = parser.add_mutually_exclusive_group()
+    adoption.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
+    adoption.add_argument('--adopt-queue', type=Path, help='Take over from a retired controller using its archived queue_state.json')
     main(**vars(parser.parse_args()))

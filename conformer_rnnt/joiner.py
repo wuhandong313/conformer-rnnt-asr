@@ -19,6 +19,16 @@ _ACTIVATIONS: Dict[str, type] = {
 }
 
 
+def _bf16_autocast(device_type: str) -> bool:
+    if hasattr(torch, "get_autocast_dtype"):
+        return torch.is_autocast_enabled(device_type) and torch.get_autocast_dtype(device_type) == torch.bfloat16
+    # PyTorch 2.3 on the training host has separate CUDA/CPU autocast APIs.
+    if device_type == "cuda":
+        return torch.is_autocast_enabled() and torch.get_autocast_gpu_dtype() == torch.bfloat16
+    return (device_type == "cpu" and torch.is_autocast_cpu_enabled()
+            and torch.get_autocast_cpu_dtype() == torch.bfloat16)
+
+
 class Joiner(torch.nn.Module):
     """RNN-T joint network.
 
@@ -36,7 +46,9 @@ class Joiner(torch.nn.Module):
                 f"Unknown activation '{activation}'. Choose from: {list(_ACTIVATIONS)}."
             )
         self.linear = torch.nn.Linear(input_dim, output_dim, bias=True)
-        self.activation = _ACTIVATIONS[activation]()
+        # ReLU owns the newly allocated broadcast sum. Reuse that storage
+        # rather than allocating a second [B,T,U,D] activation.
+        self.activation = torch.nn.ReLU(inplace=True) if activation == "relu" else _ACTIVATIONS[activation]()
 
     def forward(
         self,
@@ -59,6 +71,12 @@ class Joiner(torch.nn.Module):
                 - source_lengths: pass-through ``(B,)``
                 - target_lengths: pass-through ``(B,)``
         """
+        # CUDA autocast may return FP32 from both final LayerNorms. Cast
+        # the two compact inputs before expanding the time/token lattice.
+        if not torch.jit.is_scripting():
+            if _bf16_autocast(source_encodings.device.type):
+                source_encodings = source_encodings.bfloat16()
+                target_encodings = target_encodings.bfloat16()
         # Broadcast: (B,T,1,D) + (B,1,U,D) → (B,T,U,D)
         joint = source_encodings.unsqueeze(2) + target_encodings.unsqueeze(1)
         logits = self.linear(self.activation(joint))

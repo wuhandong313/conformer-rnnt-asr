@@ -246,6 +246,14 @@ class ConformerEncoder(torch.nn.Module):
             return self.output_norm(self.output_linear(x.transpose(0, 1))), lengths
         if self.position_encoding is not None:
             x = self.position_encoding(x, lengths)
+        if self.compression.passthrough and x.dtype == torch.bfloat16:
+            # Without compression the second block uses the exact same mask.
+            # Avoid two max(lengths).item() calls and a no-op compressor's
+            # lengths.tolist() on the mixed-precision training path.
+            padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
+            x = _masked_conformer(self.conformer1, x, padding)
+            x = _masked_conformer(self.conformer2, x, padding)
+            return self.output_norm(self.output_linear(x)), lengths
         x, lengths = self.conformer1(x, lengths)
         x, lengths = self.compression(x, lengths)
         x, lengths = self.conformer2(x, lengths)
@@ -267,6 +275,14 @@ class ConformerEncoder(torch.nn.Module):
 # ═══════════════════════════════════════════════════════════════════════════
 # Helpers
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def _masked_conformer(block: Conformer, x: Tensor, padding: Tensor) -> Tensor:
+    """Use the existing padded tensor width instead of reading a CUDA scalar."""
+    x = x.transpose(0, 1)
+    for layer in block.conformer_layers:
+        x = layer(x, padding)
+    return x.transpose(0, 1)
 
 
 def _dense_rotary_attention(attn: torch.nn.MultiheadAttention, x: Tensor,

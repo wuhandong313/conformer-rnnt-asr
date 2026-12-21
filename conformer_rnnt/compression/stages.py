@@ -181,7 +181,10 @@ class CompressionSchedule(torch.nn.Module):
             })
             if stage["mixer"]["type"] == "coverage_gate":
                 mixer = stage["mixer"]
-                modules.append(CoverageGate(dim, mixer["candidate_fraction"], dual_head=mixer.get("dual_head")))
+                modules.append(CoverageGate(
+                    dim, mixer["candidate_fraction"], dual_head=mixer.get("dual_head"),
+                    batched_plan=execution_backend == "batched",
+                ))
                 continue
             modules.append(NaturalPeakCompression(
                 detector=stage["detector"], mixer=stage["mixer"], feature_dim=dim,

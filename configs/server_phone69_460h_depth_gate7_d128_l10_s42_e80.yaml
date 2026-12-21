@@ -23,6 +23,7 @@ model:
   segment_attention:
     method: extrema
   compression:
+    execution_backend: batched
     stages:
     - after_layer: 1
       detector:
@@ -89,6 +90,7 @@ data:
   test_subset: test-clean
 trainer:
   accelerator: cuda
+  precision: bf16-mixed
   strategy: auto
   devices: 1
   num_nodes: 1

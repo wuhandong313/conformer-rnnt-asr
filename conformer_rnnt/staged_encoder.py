@@ -8,7 +8,7 @@ from torch import Tensor
 
 from conformer_rnnt.compression.stages import CompressionSchedule
 from conformer_rnnt.compression.segment_attention import install_segment_attention
-from conformer_rnnt.encoder import TimeReduction, _make_conformer, _rotary_layer
+from conformer_rnnt.encoder import TimeReduction, _make_conformer, _masked_conformer, _rotary_layer
 from conformer_rnnt.position_encoding import MelRotaryPositions, make_position_encoding
 
 
@@ -95,7 +95,10 @@ class StagedConformerEncoder(torch.nn.Module):
         else:
             x, lengths = self.compression.at_layer(0, x, lengths)
             x, lengths = self.time_reduction(self.input_linear(x), lengths)
-            encoder_lengths = lengths.tolist()
+            if self.time_reduction_stride == 1 and not self.compression.last_lengths["stages"]:
+                encoder_lengths = self.compression.last_lengths["input"]
+            else:
+                encoder_lengths = lengths.tolist()
         self.compression.last_lengths["encoder_input"] = encoder_lengths
         self.compression.last_lengths["stride"] = self.time_reduction_stride
         if device_padded:
@@ -117,7 +120,13 @@ class StagedConformerEncoder(torch.nn.Module):
             x = x.transpose(0, 1)
         else:
             for end, block in zip(self.block_ends, self.conformer_blocks):
-                x, lengths = block(x, lengths)
+                if self.compression.has_gate and self.compression.execution_backend == "batched":
+                    # The first block sees padded Mel. A later block sees the
+                    # exact maximum output width already computed by Gate7.
+                    padding = torch.arange(x.size(1), device=x.device)[None, :] >= lengths[:, None]
+                    x = _masked_conformer(block, x, padding)
+                else:
+                    x, lengths = block(x, lengths)
                 x, lengths = self.compression.at_layer(end, x, lengths)
         stages = self.compression.last_lengths["stages"]
         self.compression.last_lengths["output"] = (

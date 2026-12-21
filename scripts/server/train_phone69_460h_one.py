@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -72,6 +73,7 @@ def main(config_path):
         'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         'pid': os.getpid(), 'started_at': datetime.now(timezone.utc).isoformat(),
         'epochs': config['training']['epochs'],
+        'precision': trainer.precision,
         'early_stopping': config['training'].get('early_stopping') or False,
         'min_epochs': config['training'].get('min_epochs', 0),
         'max_token_limit': config['data']['max_token_limit'],
@@ -101,19 +103,28 @@ def main(config_path):
 
     class ProgressState(Callback):
         def on_train_epoch_start(self, trainer, pl_module):
+            self.epoch_start = time.monotonic()
             save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step)
 
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if trainer.global_step % 100 == 0:
                 compression = getattr(pl_module.model.transcriber, 'compression', None)
                 observed = getattr(compression, 'last_lengths', None)
-                updates = {}
+                elapsed = time.monotonic() - self.epoch_start
+                updates = dict(epoch_elapsed_seconds=round(elapsed, 2),
+                               epoch_steps_per_second=round((batch_idx + 1) / max(elapsed, 1e-6), 3))
+                if hasattr(pl_module, 'last_rnnt_dtypes'):
+                    joiner, criterion = pl_module.last_rnnt_dtypes
+                    updates.update(joiner_dtype=str(joiner), rnnt_loss_input_dtype=str(criterion))
+                if pl_module.device.type == 'cuda':
+                    updates.update(peak_allocated_mib=torch.cuda.max_memory_allocated(pl_module.device) // 2**20,
+                                   peak_reserved_mib=torch.cuda.max_memory_reserved(pl_module.device) // 2**20)
                 if config['model'].get('segment_attention'):
                     layers = [layer.self_attn for block in pl_module.model.transcriber.conformer_blocks
                               for layer in block.conformer_layers]
-                    updates['attention_segments_batch_totals'] = [
-                        int(attn.last_segment_counts.sum()) for attn in layers
-                    ]
+                    updates['attention_segments_batch_totals'] = torch.stack(
+                        [attn.last_segment_counts.sum() for attn in layers]
+                    ).tolist()
                 save_status(epoch=trainer.current_epoch + 1, global_step=trainer.global_step,
                             observed_compression_lengths=observed, **updates)
 

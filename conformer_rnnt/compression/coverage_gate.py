@@ -170,9 +170,11 @@ class CoverageGate(nn.Module):
 
     def __init__(
         self, feature_dim: int, candidate_fraction: float, *, dual_head: Optional[dict] = None,
+        batched_plan: bool = False,
     ) -> None:
         super().__init__()
         self.candidate_fraction = candidate_fraction
+        self.batched_plan = batched_plan
         input_dim = 7 * feature_dim + 6
         if dual_head is None:
             # Retain the original state-dict keys for single-head checkpoints.
@@ -185,16 +187,36 @@ class CoverageGate(nn.Module):
 
     def forward(self, frames: Tensor, lengths: Tensor):
         batch, time, width = frames.shape
-        sizes = lengths.tolist()
-        if len(sizes) != batch or any(n < 0 or n > time for n in sizes):
+        if lengths.shape != (batch,):
             raise ValueError("Invalid sequence lengths")
         self.policy_log_prob = None
         self.last_indices = None
         device = frames.device
         distances = adjacent_cosine_distances(frames)
-        candidates, anchors, outputs = coverage_plan(distances, lengths, sizes, self.candidate_fraction)
-        self.last_candidate_lengths = [len(c) for c in candidates]
-        self.last_anchor_lengths = [len(a) for a in anchors]
+        n = lengths.to(device=device, dtype=torch.long)
+        use_device = self.batched_plan and device.type != "mps" and time > 0
+        if use_device:
+            centers, existing, required, kept = device_plan(distances, n, self.candidate_fraction)
+            # Transfer counts once, never the full mask or ragged index lists.
+            # Keep the exact batch maxima for Gumbel sampling, BatchNorm and RNN-T.
+            sizes, counts, protected, outputs = torch.stack(
+                (n, existing.sum(1), required.sum(1), kept)
+            ).tolist()
+            max_candidates = max(counts, default=0)
+            centers = centers[:, :max_candidates]
+            existing = existing[:, :max_candidates]
+            required = required[:, :max_candidates]
+            if self.record_indices:
+                candidates = [row[:count] for row, count in zip(centers.tolist(), counts)]
+        else:
+            sizes = lengths.tolist()
+            candidates, anchors, outputs = coverage_plan(distances, lengths, sizes, self.candidate_fraction)
+            counts = [len(c) for c in candidates]
+            protected = [len(a) for a in anchors]
+        if any(size < 0 or size > time for size in sizes):
+            raise ValueError("Invalid sequence lengths")
+        self.last_candidate_lengths = counts
+        self.last_anchor_lengths = protected
         self.last_lengths = dict(input=sizes, output=outputs)
         if max(sizes, default=0) <= 1:
             if self.record_indices:
@@ -203,14 +225,12 @@ class CoverageGate(nn.Module):
             return frames[:, :max(sizes, default=0)].masked_fill(~valid, 0), lengths
 
         with torch.no_grad():
-            # One host pass over ragged center lists. All neural operations
-            # below are batched, including the six original distance features.
-            centers, existing, required = pack_candidates(candidates, anchors, device)
+            if not use_device:
+                centers, existing, required = pack_candidates(candidates, anchors, device)
+                kept = torch.tensor(outputs, device=device)
             m = centers.size(1)
             rank = torch.arange(m, device=device)[None, :]
-            kept = torch.tensor(outputs, device=device)
             extra = kept - required.sum(1)
-            n = lengths.to(device=device, dtype=torch.long)
             pos = centers[:, :, None] + torch.arange(-3, 4, device=device)
             valid = existing[:, :, None] & (pos >= 0) & (pos < n[:, None, None])
             clipped = pos.clamp_min(0).minimum((n - 1).clamp_min(0)[:, None, None])
@@ -236,4 +256,4 @@ class CoverageGate(nn.Module):
         logits = prediction[row, pick, :7].masked_fill(~valid[row, pick], -torch.inf)
         weights = logits.masked_fill(~active[:, :, None], 0).softmax(-1)
         y = (windows[row, pick] * weights.unsqueeze(-1)).sum(2)
-        return y.masked_fill(~active[:, :, None], 0), lengths.new_tensor(outputs)
+        return y.masked_fill(~active[:, :, None], 0), kept.to(lengths)
