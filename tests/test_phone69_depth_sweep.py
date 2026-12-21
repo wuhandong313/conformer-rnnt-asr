@@ -27,7 +27,7 @@ class DepthSweepTests(unittest.TestCase):
                 self.assertEqual(cfg['training'], dict(gate['training'], min_epochs=40, epochs=80,
                                                        early_stopping=stopping))
                 family, depth = sweep.RECIPES[recipe]
-                expected = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='bf16-mixed')
+                expected = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='32-true')
                 self.assertEqual(cfg['trainer'], expected)
                 if family == 'gate7_d128':
                     self.assertEqual(cfg['model']['compression'].get('execution_backend', 'reference'),

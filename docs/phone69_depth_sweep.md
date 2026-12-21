@@ -5,27 +5,27 @@
 | 训练组 | 训练精度 | 早停等待轮数 | 最小改善量 |
 | --- | --- | ---: | ---: |
 | Gate7 6 层 | FP32 | 15 | 0.01 |
-| Stride4 6 层 | 前 6 轮 FP32，[第 7 轮起 BF16 混合精度](../configs/server_phone69_460h_depth_stride4_d128_l06_bf16_s42_e80.yaml) | 12 | 0.03 |
-| 两种模型各 8、10、12、14 层 | BF16 混合精度 | 12 | 0.03 |
+| Stride4 6 层 | FP32 | 12 | 0.03 |
+| 两种模型各 8、10、12、14 层 | FP32 | 12 | 0.03 |
 
-每批上限 6,500 个音素，学习率 0.0005，预热 10,000 步，种子 42。两组共用本地 BF16 Mel 缓存。每 200 步在 dev-clean 上验证，按整轮中最低的验证损失计算早停，最少 40 轮，最多 80 轮。最佳权重按原始验证损失挑选。报告 6 层结果时需注明两种模型的训练精度差异。
+每批上限 6,500 个音素，学习率 0.0005，预热 10,000 步，种子 42。两组共用本地 BF16 Mel 缓存。每 200 步在 dev-clean 上验证，按整轮中最低的验证损失计算早停，最少 40 轮，最多 80 轮。最佳权重按原始验证损失挑选。全部沿用[原 10 层 Gate7 峰谷分段注意力实验](../configs/server_phone69_460h_l1_gate7_dual_head_extrema_attention_cached_resume_e02_s42_e50.yaml)的训练精度，Lightning 为 `32-true`，`matmul_precision` 为 `high`。
 
 ## 冻结第一层的独立微调
 
-[前 2 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml) 从无压缩模型的最佳权重初始化，采用 FP32，每批最多 6,500 个音素。[第 3 至 20 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_bf16_b13000_s42_e20.yaml) 使用 BF16 混合精度，冻结的输入投影和第一层仍用 FP32，关闭其 dropout 和归一化统计更新。全局注意力和第一层后的 Gate7 保持不变。
+[前 2 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml) 从无压缩模型的最佳权重初始化，采用 FP32，每批最多 6,500 个音素。[第 3 至 20 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_b13000_s42_e20.yaml) 继续使用相同的 FP32 精度，输入投影和第一层仍冻结，关闭其 dropout 和归一化统计更新。全局注意力和第一层后的 Gate7 保持不变。
 
 续训时每 8 个音素长度分一组，组内按缓存 Mel 帧数排序，训练批次仍随机打乱。每批最多 13,000 个音素和 144,000 个填充后帧，按未压缩帧长计算的 RNN-T 输出元素数须低于 19 亿。验证沿用原始 6,500 音素的分批方式。批量变化会改变每轮更新次数和验证次数。该实验单独报告，不并入从头训练的深度对照。
 
-[精度切换脚本](../scripts/server/phone69_bf16_handoff.py) 只接管命令行指定的调度进程和微调进程。它在指定轮次完整结束时核对模型、优化器、学习率调度器和最佳权重，保留两组已有的验证检查点及旧队列记录，随后交给原深度队列继续执行。若等待期间进程或配置变化，应先核对原训练与检查点状态。
+[批量切换脚本](../scripts/server/phone69_batch_handoff.py) 只接管命令行指定的调度进程和微调进程。它在指定轮次完整结束时核对模型、优化器、学习率调度器和最佳权重，保留两组已有的验证检查点及旧队列记录，随后交给原深度队列继续执行。若等待期间进程或配置变化，应先核对原训练与检查点状态。
 
-## 混合精度的范围
+## 缓存与训练精度
 
 - [Gate7](../configs/server_phone69_460h_depth_gate7_d128_l08_s42_e80.yaml) 在第一层后用七帧双头网络压缩。候选比例为 0.75，实际帧保留率由峰谷和覆盖约束决定。批量实现将候选定位和覆盖保护放在设备端，仅按批次传回计数。分段注意力用掩码排除空段。
 - [Stride4](../configs/server_phone69_460h_depth_stride4_d128_l08_s42_e80.yaml) 先把每帧映射到 32 维，再拼接四帧，两段编码器复用同一张填充掩码。
-- 两组均在 Joiner 展开前转换紧凑的输入，ReLU 复用相加得到的临时张量。进入 RNN-T 损失前关闭自动类型转换，将 logits 转成 FP32。模型参数、优化器状态及保存的浮点权重保持 FP32。完整评测仍用 CPU FP32、beam 20。
+- BF16 只用于存储 Mel 缓存，数据增强前转回 FP32。Joiner、RNN-T 损失均用 FP32。模型参数、优化器状态及保存的浮点权重保持 FP32。完整评测仍用 CPU FP32、beam 20。
 
 ## 核对运行状态
 
-每个实验目录的 `train.commit` 和 `train.config.sha256` 记录首次启动版本，`train.resume.json` 记录续训版本和恢复点。`--bf16-after-pause` 从归档队列恢复微调和 6 层 Stride4，分别将 `bf16-source.ckpt` 指向各自校验过的完整轮末检查点，保留优化器和调度器。新版 `run.json` 每 100 步记录 `precision`、`joiner_dtype`、`rnnt_loss_input_dtype`、本轮累计速度和进程的峰值显存。微调分批切换后可查 `epoch_mel_frames_per_second` 获取每秒有效帧数。累计速度包括此前已完成的验证及存盘，用于训练运维。论文计算量仍按实际解码的主要 MAC 和输入音频秒数报告。
+每个实验目录的 `train.commit` 和 `train.config.sha256` 记录首次启动版本，`train.resume.json` 记录续训版本和恢复点。`--batch-after-pause` 从归档队列恢复微调和 6 层 Stride4，微调用 `batch-source.ckpt` 指向第 2 轮末检查点，Stride4 复用原训练版本及第 6 轮末检查点，保留优化器和调度器。新版 `run.json` 每 100 步记录 `precision`、`joiner_dtype`、`rnnt_loss_input_dtype`、本轮累计速度和进程的峰值显存。微调分批切换后可查 `epoch_mel_frames_per_second` 获取每秒有效帧数。累计速度包括此前已完成的验证及存盘，用于训练运维。论文计算量仍按实际解码的主要 MAC 和输入音频秒数报告。
 
 队列只在上一项成功结束、最佳权重和完整轮次检查点通过核对后启动下一项。旧调度进程退出且其队列目录归档后，可用 `--adopt-queue` 指向归档的 `queue_state.json`。新调度进程先复核已完成的前缀、当前进程的 PID、配置和剩余顺序，再等待当前训练进程释放串行锁。运行中途更新源码或配置会触发指纹保护。

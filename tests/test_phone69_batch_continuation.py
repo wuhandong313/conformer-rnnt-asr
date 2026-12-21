@@ -1,4 +1,4 @@
-"""Exercise duration-aware Phone69 training and both FP32 to BF16 transitions locally."""
+"""Exercise duration-aware Phone69 training and the FP32 batch transition locally."""
 import os
 from pathlib import Path
 import signal
@@ -11,7 +11,7 @@ import yaml
 
 from common import Batch
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule, _cached_phone_batches
-from scripts.server import phone69_bf16_handoff as handoff
+from scripts.server import phone69_batch_handoff as handoff
 from scripts.server import phone69_depth_sweep as sweep
 
 
@@ -107,7 +107,7 @@ class Phone69ContinuationTests(unittest.TestCase):
 
     def test_real_frontend_and_optimizer_dtypes(self):
         torch.manual_seed(42)
-        cfg = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_BF16)
+        cfg = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)
         cfg['paths']['global_stats_path'] = 'assets/statistics/global_stats.json'
         model = LibriSpeechRNNTModule.from_config(cfg)
         self.assertEqual(model.max_token_limit, 13000)
@@ -123,11 +123,11 @@ class Phone69ContinuationTests(unittest.TestCase):
             model.eval()
             encoder(batch.features, batch.feature_lengths)
         model.train()
-        with patch.object(model, 'log'), torch.autocast('cpu', dtype=torch.bfloat16):
+        with patch.object(model, 'log'):
             loss = model.training_step(batch, 0)
         self.assertEqual(encoder.last_frozen_dtype, torch.float32)
         torch.testing.assert_close(seen[0], seen[1], rtol=0, atol=0)
-        self.assertEqual(model.last_rnnt_dtypes, (torch.bfloat16, torch.float32))
+        self.assertEqual(model.last_rnnt_dtypes, (torch.float32, torch.float32))
         self.assertEqual(loss.dtype, torch.float32)
         self.assertTrue(torch.isfinite(loss))
         loss.backward()
@@ -161,7 +161,7 @@ class Phone69ContinuationTests(unittest.TestCase):
 
             def launch(path, config, lock, state, *, resume=None):
                 calls.append((path, config['data']['max_token_limit'], resume))
-                self.assertEqual(config['trainer']['precision'], 'bf16-mixed')
+                self.assertEqual(config['trainer'].get('precision','32-true'), '32-true')
                 return dict(config=str(path))
 
             mask = os.umask(0o077)
@@ -170,10 +170,10 @@ class Phone69ContinuationTests(unittest.TestCase):
                         patch.object(sweep, 'finished', return_value=completed[0]), patch.object(sweep, 'check_resume'), \
                         patch.object(sweep, 'wait_for_nine', return_value={}), patch.object(sweep.previous, 'wait_gpu'), \
                         patch.object(sweep, 'run_one', side_effect=launch):
-                    sweep.main(bf16_after_pause=archive)
+                    sweep.main(batch_after_pause=archive)
             finally:
                 os.umask(mask)
-            self.assertEqual([row[0] for row in calls], [sweep.FROZEN_BF16, sweep.STRIDE6_BF16, *remaining])
+            self.assertEqual([row[0] for row in calls], [sweep.FROZEN_LARGE, sweep.STRIDE6, *remaining])
             self.assertEqual([row[1] for row in calls], [13000] + [6500] * 9)
             self.assertEqual([row[2]['metadata']['resume_global_step'] for row in calls[:2]], [2531, 15186])
             self.assertTrue(all(row[2] is None for row in calls[2:]))
@@ -181,10 +181,10 @@ class Phone69ContinuationTests(unittest.TestCase):
             self.assertEqual(sweep.read_json(archive / 'queue_state.json'), old)
 
     def test_no_unrelated_config_changes(self):
-        cfg = sweep.continuation_recipe(sweep.STRIDE6, sweep.STRIDE6_BF16)
+        cfg = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)
         cfg['training']['learning_rate'] *= 2
         with tempfile.TemporaryDirectory() as tmp:
             altered = Path(tmp) / 'changed.yaml'
             altered.write_text(yaml.safe_dump(cfg))
             with self.assertRaisesRegex(ValueError, 'Unexpected change'):
-                sweep.continuation_recipe(sweep.STRIDE6, altered)
+                sweep.continuation_recipe(sweep.FROZEN, altered)

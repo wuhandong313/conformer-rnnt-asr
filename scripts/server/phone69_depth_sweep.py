@@ -22,8 +22,7 @@ AUDIT = ROOT / 'output/phone69_460h_depth_sweep_20261220'
 STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml')
 FROZEN = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml')
 STRIDE6 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_s42_e80.yaml')
-FROZEN_BF16 = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_bf16_b13000_s42_e20.yaml')
-STRIDE6_BF16 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_bf16_s42_e80.yaml')
+FROZEN_LARGE = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_b13000_s42_e20.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
 FAMILIES = ('gate7_d128', 'stride4_d128')
 RECIPES = {
@@ -37,7 +36,7 @@ def read_json(path):
 
 
 def load_plan():
-    """Preserve both FP32 six-layer runs and pair the remaining BF16 recipes."""
+    """Keep both six-layer source recipes and use their FP32 precision at all depths."""
     gate = yaml.safe_load(previous.FRESH.read_text())
     stride = yaml.safe_load(STRIDE.read_text())['model']
     plan = {}
@@ -58,7 +57,7 @@ def load_plan():
         stopping = gate['training']['early_stopping']
         if plan:
             stopping = dict(stopping, patience_epochs=12, min_delta=0.03)
-        trainer = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='bf16-mixed')
+        trainer = gate['trainer'] if depth == 6 else dict(gate['trainer'], precision='32-true')
         expected = dict(gate, paths=cfg['paths'], model=model, trainer=trainer,
                         training=dict(gate['training'], min_epochs=40, early_stopping=stopping),
                         data=dict(gate['data'], max_token_limit=6500))
@@ -69,18 +68,17 @@ def load_plan():
 
 
 def continuation_recipe(source, target):
-    """Whitelist the precision switch and the frozen-L1 training batch change."""
+    """Only the training batch policy and pinned starting point may change."""
     expected = yaml.safe_load(source.read_text())
     paths = expected['paths']
     paths.pop('initial_weights', None)
-    paths['from_checkpoint'] = str(Path(paths['exp_dir']) / 'checkpoints/bf16-source.ckpt')
-    expected['trainer']['precision'] = 'bf16-mixed'
+    paths['from_checkpoint'] = str(Path(paths['exp_dir']) / 'checkpoints/batch-source.ckpt')
     if source == FROZEN:
         expected['data']['phone69_batching'] = dict(max_padded_frames=144000, phone_bucket_width=8,
                                                      validation_token_limit=expected['data']['max_token_limit'])
         expected['data']['max_token_limit'] = 13000
     if yaml.safe_load(target.read_text()) != expected:
-        raise ValueError(f'Unexpected change in BF16 continuation: {target}')
+        raise ValueError(f'Unexpected change in batch continuation: {target}')
     return expected
 
 
@@ -99,13 +97,12 @@ def finished(recipe, cfg, resume=None):
             raise RuntimeError(f'{recipe} did not resume from the pinned epoch boundary')
     elif run['resume_checkpoint']:
         raise RuntimeError(f'Unexpected resume: {recipe}')
-    if recipe in (STRIDE6_BF16, FROZEN_BF16):
-        if (not resume or run.get('precision') != 'bf16-mixed' or run.get('joiner_dtype') != 'torch.bfloat16'
-                or run.get('rnnt_loss_input_dtype') != 'torch.float32' or run.get('initial_weights')):
-            raise RuntimeError(f'Invalid mixed precision continuation: {recipe}')
-        if recipe == FROZEN_BF16 and run.get('frozen_frontend_dtype') != 'torch.float32':
-            raise RuntimeError('Frozen input projection and first layer must stay in FP32')
-    if recipe in (FROZEN, FROZEN_BF16):
+    if recipe == FROZEN_LARGE:
+        if (not resume or run.get('precision') != '32-true' or run.get('joiner_dtype') != 'torch.float32'
+                or run.get('rnnt_loss_input_dtype') != 'torch.float32' or run.get('initial_weights')
+                or run.get('frozen_frontend_dtype') != 'torch.float32'):
+            raise RuntimeError(f'Invalid FP32 continuation: {recipe}')
+    if recipe in (FROZEN, FROZEN_LARGE):
         initial = (resume or run).get('initial_weights') or {}
         expected = dict(yaml.safe_load(FROZEN.read_text())['paths']['initial_weights'],
                         source_step=136173, frozen_parameters=394880,
@@ -198,7 +195,7 @@ def run_one(recipe, cfg, lock, state, *, resume=None):
         if cfg['paths'].get('from_checkpoint'):
             link = Path(cfg['paths']['from_checkpoint'])
             boundary = Path(resume['checkpoint'])
-            if link != boundary.parent / 'bf16-source.ckpt':
+            if link != boundary.parent / 'batch-source.ckpt':
                 raise RuntimeError('Unexpected resume link')
             link.symlink_to(boundary.name)
             if link.resolve(strict=True) != boundary:
@@ -278,7 +275,7 @@ def paused_handoff(plan, directory):
     return old['completed'], resume
 
 
-def bf16_handoff(plan, directory, commit):
+def batch_handoff(plan, directory, commit):
     """Retain the completed prefix and two separate optimizer-bearing recovery points."""
     old = read_json(directory / 'queue_state.json')
     paused = read_json(directory / 'paused_frozen.json')
@@ -288,26 +285,24 @@ def bf16_handoff(plan, directory, commit):
             or run['config'] != str(FROZEN) or run['status'] != 'interrupted' or not run['initial_weights']
             or old['queued'][0] != stride['config'] or stride['config'] != str(STRIDE6)
             or Path(f"/proc/{old['pid']}/cmdline").exists() or Path(f"/proc/{stride['pid']}/cmdline").exists()):
-        raise RuntimeError('Unexpected queue state for BF16 handoff')
+        raise RuntimeError('Unexpected queue state for batch handoff')
     check_archive(plan, dict(old, active=str(STRIDE6), queued=old['queued'][1:]))
-    priority = dict(config=str(FROZEN_BF16), repo=str(ROOT), commit=commit, source_config=str(FROZEN),
+    priority = dict(config=str(FROZEN_LARGE), repo=str(ROOT), commit=commit, source_config=str(FROZEN),
                     source_commit=run['code_commit'], pid=run['pid'], checkpoint=run['epoch_boundary_checkpoint'],
                     metadata=run['epoch_boundary_metadata'], sha256=paused['boundary_sha256'],
                     initial_weights=run['initial_weights'])
-    deferred = dict(stride, config=str(STRIDE6_BF16), repo=str(ROOT), commit=commit,
-                    source_commit=stride['commit'], source_config=str(STRIDE6))
-    for item, epochs in ((priority, paused['completed_epochs']), (deferred, 6)):
-        if item['metadata']['resume_completed_epochs'] != epochs:
-            raise RuntimeError('Unexpected completed epoch count at precision switch')
-        recipe = Path(item['config'])
-        cfg = continuation_recipe(Path(item['source_config']), recipe)
-        check_resume(recipe, cfg, item)
-        if os.path.lexists(cfg['paths']['from_checkpoint']):
-            raise FileExistsError(cfg['paths']['from_checkpoint'])
-    return old['completed'], priority, deferred
+    if (priority['metadata']['resume_completed_epochs'] != paused['completed_epochs']
+            or stride['metadata']['resume_completed_epochs'] != 6):
+        raise RuntimeError('Unexpected epoch count at batch switch')
+    cfg = continuation_recipe(FROZEN, FROZEN_LARGE)
+    check_resume(FROZEN_LARGE, cfg, priority)
+    if os.path.lexists(cfg['paths']['from_checkpoint']):
+        raise FileExistsError(cfg['paths']['from_checkpoint'])
+    check_resume(STRIDE6, plan[STRIDE6], stride)
+    return old['completed'], priority, stride
 
 
-def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, bf16_after_pause=None):
+def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, batch_after_pause=None):
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
@@ -327,15 +322,13 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
             completed, adopt_first_pid = handoff(plan, adopt_queue)
         elif priority_after_pause is not None:
             completed, resume = paused_handoff(plan, priority_after_pause)
-        elif bf16_after_pause is not None:
-            completed, priority_resume, resume = bf16_handoff(plan, bf16_after_pause, commit)
+        elif batch_after_pause is not None:
+            completed, priority_resume, resume = batch_handoff(plan, batch_after_pause, commit)
         for record in completed:
             pending.pop(0)
             plan.pop(Path(record['config']))
         if priority_resume:
-            plan.pop(STRIDE6)
-            plan = {FROZEN_BF16: continuation_recipe(FROZEN, FROZEN_BF16),
-                    STRIDE6_BF16: continuation_recipe(STRIDE6, STRIDE6_BF16), **plan}
+            plan = {FROZEN_LARGE: continuation_recipe(FROZEN, FROZEN_LARGE), **plan}
             pending = list(map(str, plan))
         elif resume:
             priority = yaml.safe_load(FROZEN.read_text())
@@ -363,12 +356,12 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
         if resume:
             files.append(FROZEN)
         if priority_resume:
-            files.extend([FROZEN_BF16, STRIDE6_BF16])
+            files.append(FROZEN_LARGE)
         hashes = {str(p): sha(p) for p in files}
         save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
                                              adopt_first_pid=adopt_first_pid, resume_plan=resume,
                                              priority_resume=priority_resume,
-                                             archived_queue=str(adopt_queue or bf16_after_pause or '') or None))
+                                             archived_queue=str(adopt_queue or batch_after_pause or '') or None))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
         if adopt_first_pid is None:
             state('waiting_for_lock')
@@ -394,7 +387,7 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
                 state('starting', active=active)
                 if recipe == FROZEN:
                     priority_result = run_one(recipe, cfg, lock, state)
-                elif recipe == FROZEN_BF16:
+                elif recipe == FROZEN_LARGE:
                     priority_result = run_one(recipe, cfg, lock, state, resume=priority_resume)
                 elif resume and active == resume['config']:
                     completed.append(run_one(recipe, cfg, lock, state, resume=resume))
@@ -414,5 +407,5 @@ if __name__ == '__main__':
     adoption.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
     adoption.add_argument('--adopt-queue', type=Path, help='Take over from a retired controller using its archived queue_state.json')
     adoption.add_argument('--priority-after-pause', type=Path, help='Insert frozen L1 before resuming the archived Stride4 run')
-    adoption.add_argument('--bf16-after-pause', type=Path, help='Resume frozen L1 and Stride4 from archived FP32 boundaries')
+    adoption.add_argument('--batch-after-pause', type=Path, help='Resume frozen L1 with larger batches, then continue the original FP32 Stride4 run')
     main(**vars(parser.parse_args()))

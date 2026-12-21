@@ -76,7 +76,7 @@ data:
   test_subset: test-clean
 trainer:
   accelerator: cuda
-  precision: bf16-mixed
+  precision: 32-true
   strategy: auto
   devices: 1
   num_nodes: 1

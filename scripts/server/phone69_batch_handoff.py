@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-shot FP32 to BF16 handoff for the frozen-L1 priority worker and its paused Stride4 successor."""
+"""One-shot FP32 batch handoff for the frozen-L1 priority worker and its paused Stride4 successor."""
 
 import argparse
 import fcntl
@@ -92,10 +92,9 @@ def transition(controller, worker, epoch, step, archive):
             and queue['resume_plan']['config'] == str(sweep.STRIDE6), 'Unexpected archive, epoch or pending queue')
     stride = yaml.safe_load(sweep.STRIDE6.read_text())
     sweep.check_resume(sweep.STRIDE6, stride, queue['resume_plan'])
-    for source, target in ((sweep.FROZEN, sweep.FROZEN_BF16), (sweep.STRIDE6, sweep.STRIDE6_BF16)):
-        paths = sweep.continuation_recipe(source, target)['paths']
-        require(not os.path.lexists(paths['from_checkpoint'])
-                and not (Path(paths['exp_dir']) / 'train.resume.json').exists(), 'Previously resumed run')
+    paths = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)['paths']
+    require(not os.path.lexists(paths['from_checkpoint'])
+            and not (folder / 'train.resume.json').exists(), 'Previously resumed run')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'])
     print(f'{now()} Watching PID {worker} through epoch {epoch}, step {step}', flush=True)
     while True:
@@ -123,7 +122,7 @@ def transition(controller, worker, epoch, step, archive):
         proof = verify_boundary(run, folder, epoch, step)
         save(old / 'verified_boundary.json', dict(proof, run=run, utc=now()))
         for experiment in (folder, Path(stride['paths']['exp_dir'])):
-            backup = old / 'pre_bf16_best' / experiment.name
+            backup = old / 'pre_batch_best' / experiment.name
             backup.mkdir(parents=True)
             for path in (experiment / 'checkpoints').glob('val-*.ckpt'):
                 os.link(path, backup / path.name)
@@ -140,7 +139,7 @@ def transition(controller, worker, epoch, step, archive):
             and final['epoch_boundary_checkpoint'] == run['epoch_boundary_checkpoint'], 'Unexpected retirement state')
     save(old / 'paused_frozen.json', dict(proof, run=final, utc=now()))
     old.rename(archive)
-    print(f'{now()} Verified {step} steps. Starting BF16 queue.', flush=True)
+    print(f'{now()} Verified {step} steps. Starting FP32 queue.', flush=True)
 
 
 if __name__ == '__main__':
@@ -153,8 +152,8 @@ if __name__ == '__main__':
     os.umask(0o077)
     # Use the same host-local lock directory as the training queue. The
     # experiment volume can block even nonblocking flock calls on its NFS client.
-    with sweep.previous.LOCK.with_name('phone69_460h_precision_switch.lock').open('a') as lock:
+    with sweep.previous.LOCK.with_name('phone69_460h_batch_switch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         transition(args.controller, args.worker, args.epoch, args.step, args.archive.resolve())
     os.execv(sys.executable, [sys.executable, '-u', 'scripts/server/phone69_depth_sweep.py',
-                              '--bf16-after-pause', str(args.archive)])
+                              '--batch-after-pause', str(args.archive)])
