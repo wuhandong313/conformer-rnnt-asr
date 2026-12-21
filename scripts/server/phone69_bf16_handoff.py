@@ -151,7 +151,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     os.chdir(sweep.ROOT)
     os.umask(0o077)
-    with (sweep.AUDIT / 'precision-switch.lock').open('a') as lock:
+    # Use the same host-local lock directory as the training queue. The
+    # experiment volume can block even nonblocking flock calls on its NFS client.
+    with sweep.previous.LOCK.with_name('phone69_460h_precision_switch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         transition(args.controller, args.worker, args.epoch, args.step, args.archive.resolve())
     os.execv(sys.executable, [sys.executable, '-u', 'scripts/server/phone69_depth_sweep.py',
