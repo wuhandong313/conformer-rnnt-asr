@@ -296,7 +296,7 @@ def bf16_handoff(plan, directory, commit):
                     initial_weights=run['initial_weights'])
     deferred = dict(stride, config=str(STRIDE6_BF16), repo=str(ROOT), commit=commit,
                     source_commit=stride['commit'], source_config=str(STRIDE6))
-    for item, epochs in ((priority, 1), (deferred, 6)):
+    for item, epochs in ((priority, paused['completed_epochs']), (deferred, 6)):
         if item['metadata']['resume_completed_epochs'] != epochs:
             raise RuntimeError('Unexpected completed epoch count at precision switch')
         recipe = Path(item['config'])

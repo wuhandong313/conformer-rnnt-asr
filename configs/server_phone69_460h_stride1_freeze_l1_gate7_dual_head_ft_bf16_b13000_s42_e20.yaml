@@ -1,4 +1,4 @@
-# Resume the frozen-L1 run after epoch 1. Only the trainable path uses mixed precision.
+# Resume frozen L1 at the pinned FP32 epoch boundary. Only the trainable path uses mixed precision.
 paths:
   dataset_path: /test21/librispeech
   global_stats_path: /test21/librispeech/global_stats.json

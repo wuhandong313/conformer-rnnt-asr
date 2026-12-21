@@ -12,9 +12,11 @@
 
 ## 冻结第一层的独立微调
 
-[第 1 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml) 从无压缩模型的最佳权重初始化，采用 FP32，每批最多 6,500 个音素。[第 2 至 20 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_bf16_b13000_s42_e20.yaml) 使用 BF16 混合精度，冻结的输入投影和第一层仍用 FP32，关闭其 dropout 和归一化统计更新。全局注意力和第一层后的 Gate7 保持不变。
+[前 2 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml) 从无压缩模型的最佳权重初始化，采用 FP32，每批最多 6,500 个音素。[第 3 至 20 轮](../configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_bf16_b13000_s42_e20.yaml) 使用 BF16 混合精度，冻结的输入投影和第一层仍用 FP32，关闭其 dropout 和归一化统计更新。全局注意力和第一层后的 Gate7 保持不变。
 
 续训时每 8 个音素长度分一组，组内按缓存 Mel 帧数排序，训练批次仍随机打乱。每批最多 13,000 个音素和 144,000 个填充后帧，按未压缩帧长计算的 RNN-T 输出元素数须低于 19 亿。验证沿用原始 6,500 音素的分批方式。批量变化会改变每轮更新次数和验证次数。该实验单独报告，不并入从头训练的深度对照。
+
+[精度切换脚本](../scripts/server/phone69_bf16_handoff.py) 只接管命令行指定的调度进程和微调进程。它在指定轮次完整结束时核对模型、优化器、学习率调度器和最佳权重，保留两组已有的验证检查点及旧队列记录，随后交给原深度队列继续执行。若等待期间进程或配置变化，应先核对原训练与检查点状态。
 
 ## 混合精度的范围
 

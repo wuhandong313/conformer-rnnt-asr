@@ -1,6 +1,7 @@
 """Exercise duration-aware Phone69 training and both FP32 to BF16 transitions locally."""
 import os
 from pathlib import Path
+import signal
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,10 +11,76 @@ import yaml
 
 from common import Batch
 from conformer_rnnt.lightning_module import LibriSpeechRNNTModule, _cached_phone_batches
+from scripts.server import phone69_bf16_handoff as handoff
 from scripts.server import phone69_depth_sweep as sweep
 
 
 class Phone69ContinuationTests(unittest.TestCase):
+    def test_handoff_targets_only_a_matching_pair(self):
+        queue = dict(status='training', active=str(sweep.FROZEN), commit='old', pid=34, controller_pid=23)
+        run = dict(status='training', config=str(sweep.FROZEN), code_commit='old', pid=34, precision='32-true',
+                   max_token_limit=6500, config_sha256=sweep.sha(sweep.FROZEN),
+                   initial_weights=dict(frozen_parameters=394880))
+        commands = {34: ['python', sweep.previous.TRAIN, str(sweep.FROZEN)],
+                    23: ['python', 'scripts/server/phone69_depth_sweep.py', '--priority-after-pause', 'archive']}
+        with patch.object(handoff, 'process', side_effect=lambda pid: ('S', commands[pid])):
+            handoff.verify_identity(queue, run, 23, 34)
+            for change in (dict(pid=35), dict(status='trained'), dict(config_sha256='other')):
+                with self.assertRaises(RuntimeError):
+                    handoff.verify_identity(queue, dict(run, **change), 23, 34)
+            commands[34][-1] = str(sweep.STRIDE6)
+            with self.assertRaises(RuntimeError):
+                handoff.verify_identity(queue, run, 23, 34)
+
+    def test_transition_waits_for_complete_epoch_and_thaws_on_verification_error(self):
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                audit = root / 'audit'
+                audit.mkdir()
+                folder = root / 'training'
+                folder.mkdir()
+                source = root / 'source.yaml'
+                source.write_text(yaml.safe_dump(dict(paths=dict(exp_dir=str(folder)))))
+                old = dict(queued=list(map(str, list(sweep.RECIPES)[1:])), resume_plan=dict(config=str(sweep.STRIDE6)))
+                sweep.save(audit / 'queue_state.json', old)
+                before = dict(epoch=2, epochs=20, global_step=4900, status='training', pid=34,
+                              epoch_boundary_metadata=dict(resume_completed_epochs=1, resume_global_step=2531))
+                after = dict(before, epoch=3, global_step=5062, epoch_boundary_checkpoint='exact.ckpt')
+                sweep.save(folder / 'run.json', before)
+                signals = []
+
+                def send(pid, sig):
+                    signals.append((pid, sig))
+                    if sig == signal.SIGTERM and pid == 34:
+                        sweep.save(folder / 'run.json', dict(after, status='interrupted'))
+
+                def validate(*args):
+                    if not valid:
+                        raise RuntimeError('missing Adam state')
+                    return dict(completed_epochs=2, global_step=5062, boundary_sha256='digest')
+
+                cfg = dict(paths=dict(exp_dir=str(folder), from_checkpoint=str(folder / 'link.ckpt')))
+                with patch.object(sweep, 'AUDIT', audit), patch.object(sweep, 'FROZEN', source), \
+                        patch.object(sweep, 'check_resume'), patch.object(sweep, 'continuation_recipe', return_value=cfg), \
+                        patch.object(handoff, 'process', return_value=('T', [])), patch.object(handoff, 'verify_identity'), \
+                        patch.object(handoff, 'wait_for'), patch.object(handoff, 'verify_boundary', side_effect=validate), \
+                        patch.object(handoff.subprocess, 'check_output', return_value=b''), \
+                        patch.object(handoff.time, 'sleep', side_effect=lambda _: sweep.save(folder / 'run.json', after)), \
+                        patch.object(handoff.os, 'kill', side_effect=send):
+                    if valid:
+                        handoff.transition(23, 34, 2, 5062, root / 'archive')
+                        proof = sweep.read_json(root / 'archive/paused_frozen.json')
+                        self.assertEqual(proof['run']['global_step'], 5062)
+                        self.assertEqual(signals[1:-1], [(23, signal.SIGTERM), (34, signal.SIGTERM)])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'Adam'):
+                            handoff.transition(23, 34, 2, 5062, root / 'archive')
+                        self.assertTrue(audit.is_dir())
+                        self.assertEqual(len(signals), 2)
+                self.assertEqual(signals[0], (34, signal.SIGSTOP))
+                self.assertEqual(signals[-1], (34, signal.SIGCONT))
+
     def test_full_rate_guards_and_exact_coverage(self):
         options = dict(phone_bucket_width=8, max_padded_frames=60)
         lengths = [20, 11, 21, 10, 20, 20, 8, 15]
@@ -89,7 +156,7 @@ class Phone69ContinuationTests(unittest.TestCase):
                        epoch_boundary_checkpoint='ft.ckpt', initial_weights={'source_step': 136173},
                        epoch_boundary_metadata=dict(resume_completed_epochs=1, resume_global_step=2531))
             sweep.save(archive / 'queue_state.json', old)
-            sweep.save(archive / 'paused_frozen.json', dict(run=run, boundary_sha256='ft'))
+            sweep.save(archive / 'paused_frozen.json', dict(run=run, boundary_sha256='ft', completed_epochs=1))
             calls = []
 
             def launch(path, config, lock, state, *, resume=None):
