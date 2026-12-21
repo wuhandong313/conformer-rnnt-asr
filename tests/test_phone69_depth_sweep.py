@@ -16,7 +16,7 @@ class DepthSweepTests(unittest.TestCase):
         gate = yaml.safe_load(sweep.previous.FRESH.read_text())
         plan = sweep.load_plan()
         self.assertEqual(list(sweep.RECIPES.values()), [
-            (family, n) for n in (6, 8, 10, 12, 14) for family in ('gate7_d128', 'stride4_d256')])
+            (family, n) for n in (6, 8, 10, 12, 14) for family in ('gate7_d128', 'stride4_d128')])
         self.assertEqual(len({cfg['paths']['exp_dir'] for cfg in plan.values()}), 10)
         for recipe, cfg in plan.items():
             with self.subTest(config=recipe):
@@ -52,15 +52,23 @@ class DepthSweepTests(unittest.TestCase):
                 self.assertEqual(len(layers), n)
                 for attention in layers:
                     self.assertIsInstance(attention, SegmentAttention if gate else torch.nn.MultiheadAttention)
-                    self.assertEqual((attention.num_heads, attention.embed_dim), (8, 128 if gate else 256))
+                    self.assertEqual((attention.num_heads, attention.embed_dim), (8, 128))
                 mixers = [m for m in encoder.modules() if isinstance(m, DualHeadCoverageMixer)]
                 self.assertEqual(len(mixers), int(gate))
                 if gate:
                     linears = [m for m in mixers[0].modules() if isinstance(m, torch.nn.Linear)]
                     self.assertEqual([(m.in_features, m.out_features) for m in linears],
                                      [(902, 64), (64, 32), (32, 7), (64, 16), (16, 1)])
+                else:
+                    frames = encoder.input_linear(torch.randn(2, 9, 80))
+                    self.assertEqual(frames.shape, (2, 9, 32))
+                    stacked, lengths = encoder.time_reduction(frames, torch.tensor([9, 4]))
+                    self.assertEqual(stacked.shape, (2, 3, 128))
+                    self.assertEqual(lengths.tolist(), [3, 1])
+                    torch.testing.assert_close(stacked[:, 0], frames[:, :4].flatten(1))
+                    torch.testing.assert_close(stacked[0, 2], torch.nn.functional.pad(frames[0, 8], (0, 96)))
                 self.assertEqual(sum(p.numel() for p in module.parameters()),
-                                 430382 + n * 384640 if gate else 396870 + n * 997632)
+                                 (430382 if gate else 361542) + n * 384640)
 
     def test_refuse_unfinished_predecessor(self):
         with patch.object(sweep, 'read_json', side_effect=[
@@ -108,6 +116,62 @@ class DepthSweepTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'failed' if failure else 'complete')
                 self.assertEqual(len(result['completed']), 1 if failure else 10)
                 self.assertEqual(len(result['queued']), 8 if failure else 0)
+
+    def test_handoff_keeps_first_worker_and_checks_completion_before_dispatch(self):
+        for mode in ('success', 'failed', 'wrong_pid'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                audit = base / 'audit'
+                plan = sweep.load_plan()
+                for recipe, cfg in plan.items():
+                    cfg['paths']['exp_dir'] = str(base / recipe.stem)
+                first, *pending = plan
+                folder = Path(plan[first]['paths']['exp_dir'])
+                folder.mkdir()
+                (folder / 'train.pid').write_text('123\n')
+                run = dict(config=str(first), config_sha256=sweep.sha(first), pid=123, status='training',
+                           resume_checkpoint=None, epoch=80, global_step=100, best_validation_loss=10.,
+                           stopped_early=False, max_token_limit=6500, code_commit='old')
+                sweep.save(folder / 'run.json', run)
+
+                def release_worker(lock, operation):
+                    state = sweep.read_json(audit / 'queue_state.json')
+                    self.assertTrue(state['adopted'])
+                    self.assertEqual((state['active'], state['pid']), (str(first), 123))
+                    self.assertEqual(state['queued'], list(map(str, pending)))
+                    last = folder / 'checkpoints/epoch-boundary-epoch=80-step=100-abc.ckpt'
+                    last.parent.mkdir()
+                    last.touch()
+                    best = last.parent / 'best.ckpt'
+                    best.touch()
+                    (folder / 'best_checkpoint.txt').write_text(str(best))
+                    run.update(status='trained' if mode == 'success' else 'failed',
+                               best_checkpoint=str(best), epoch_boundary_checkpoint=str(last),
+                               epoch_boundary_metadata=dict(resume_at_epoch_boundary=True, resume_completed_epochs=80,
+                                                            resume_global_step=100, previous_max_token_limit=6500))
+                    sweep.save(folder / 'run.json', run)
+
+                old_mask = os.umask(0o077)
+                try:
+                    with patch.object(sweep, 'AUDIT', audit), patch.object(sweep.previous, 'LOCK', base / 'lock'), \
+                            patch.object(sweep, 'load_plan', return_value=plan), \
+                            patch.object(sweep, 'wait_for_nine', return_value={}), \
+                            patch.object(sweep.fcntl, 'flock', side_effect=release_worker) as flock, \
+                            patch.object(sweep.previous, 'wait_gpu'), \
+                            patch.object(sweep, 'run_one', side_effect=lambda path, *_: dict(config=str(path))) as start:
+                        if mode == 'success':
+                            sweep.main(adopt_first_pid=123)
+                            self.assertEqual([call.args[0] for call in start.call_args_list], pending)
+                            state = sweep.read_json(audit / 'queue_state.json')
+                            self.assertEqual(state['status'], 'complete')
+                            self.assertEqual([row['config'] for row in state['completed']], list(map(str, sweep.RECIPES)))
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, 'handoff'):
+                                sweep.main(adopt_first_pid=321 if mode == 'wrong_pid' else 123)
+                            start.assert_not_called()
+                        self.assertEqual(flock.call_count, int(mode != 'wrong_pid'))
+                finally:
+                    os.umask(old_mask)
 
     def test_require_valid_early_stop_and_epoch_boundary(self):
         recipe, cfg = next(iter(sweep.load_plan().items()))

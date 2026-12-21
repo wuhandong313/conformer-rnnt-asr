@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run paired Gate7 and stride-4 depths after the existing nine-layer job."""
+"""Run paired D128 Gate7 and stride-4 depths after the nine-layer job."""
 
+import argparse
 import fcntl
 import json
 import math
@@ -18,9 +19,9 @@ from scripts.server import phone69_gate7_depth_queue as previous
 from scripts.server.phone69_placement_supplement import now, save, sha
 
 AUDIT = ROOT / 'output/phone69_460h_depth_sweep_20261220'
-STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_dim256_s42_e50.yaml')
+STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
-FAMILIES = ('gate7_d128', 'stride4_d256')
+FAMILIES = ('gate7_d128', 'stride4_d128')
 RECIPES = {
     Path(f'configs/server_phone69_460h_depth_{family}_l{depth:02d}_s42_e80.yaml'): (family, depth)
     for depth in DEPTHS for family in FAMILIES
@@ -43,7 +44,8 @@ def load_plan():
             model = dict(gate['model'], num_layers=depth)
         else:
             model = dict(stride, num_layers_block2=depth - 2, decoder='rnnt', position_encoding='none')
-        if (cfg['paths'] != dict(gate['paths'], exp_dir=str(folder), from_checkpoint=None)
+        if (model['time_reduction_input_dim'] * model['time_reduction_stride'] != 128
+                or cfg['paths'] != dict(gate['paths'], exp_dir=str(folder), from_checkpoint=None)
                 or cfg['paths'].get('initial_weights') or cfg['model'] != model or model['position_encoding'] != 'none'):
             raise ValueError(f'Unexpected architecture, initialization or destination: {recipe}')
         shared = {k: v for k, v in cfg.items() if k not in ('paths', 'model')}
@@ -132,7 +134,18 @@ def run_one(recipe, cfg, lock, state):
     return finished(recipe, cfg)
 
 
-def main():
+def check_first_run(recipe, cfg, pid):
+    """Identify the existing first worker before waiting on its inherited serial lock."""
+    folder = Path(cfg['paths']['exp_dir'])
+    run = read_json(folder / 'run.json')
+    if not (pid > 0 and run['pid'] == pid == int((folder / 'train.pid').read_text())
+            and run['status'] in ('training', 'trained') and run['config'] == str(recipe)
+            and run['config_sha256'] == sha(recipe) and not run['resume_checkpoint']
+            and not run.get('initial_weights')):
+        raise RuntimeError('First training run does not match the requested handoff')
+
+
+def main(*, adopt_first_pid=None):
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
@@ -146,7 +159,11 @@ def main():
     active = None
     try:
         plan = load_plan()
-        for cfg in plan.values():
+        first = next(iter(plan))
+        for recipe, cfg in plan.items():
+            if recipe == first and adopt_first_pid is not None:
+                check_first_run(recipe, cfg, adopt_first_pid)
+                continue
             if os.path.lexists(cfg['paths']['exp_dir']):
                 raise FileExistsError(cfg['paths']['exp_dir'])
         files = [*plan, previous.FRESH, STRIDE, previous.TRAIN, 'train.py', 'common.py', 'phone69_tokenizer.py',
@@ -155,11 +172,24 @@ def main():
                  Path(previous.__file__).relative_to(ROOT), Path(__file__).resolve().relative_to(ROOT)]
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
         hashes = {str(p): sha(p) for p in files}
-        save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending))
+        save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
+                                             adopt_first_pid=adopt_first_pid))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
-        state('waiting_for_lock')
+        if adopt_first_pid is None:
+            state('waiting_for_lock')
+        else:
+            active = pending.pop(0)
+            state('training', active=active, pid=adopt_first_pid, adopted=True)
         with previous.LOCK.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if adopt_first_pid is not None:
+                # The original worker keeps this lock until exit, even after its
+                # controller retires. Require its normal completion before dispatch.
+                cfg = plan.pop(first)
+                check_first_run(first, cfg, adopt_first_pid)
+                completed.append(finished(first, cfg))
+                active = None
+                state('between_runs')
             for recipe, cfg in plan.items():
                 previous.wait_gpu(state)
                 for path, digest in hashes.items():
@@ -177,4 +207,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
+    main(**vars(parser.parse_args()))
