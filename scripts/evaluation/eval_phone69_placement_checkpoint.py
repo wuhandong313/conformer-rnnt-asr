@@ -156,6 +156,7 @@ def run(manifest_path, out):
     from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
     from conformer_rnnt.metrics import phone_error_counts
     from measure_phone69_460h_compute import observe
+    from theoretical_phone69_macs import layers
     if not Path(sys.modules[LibriSpeechRNNTModule.__module__].__file__).resolve().is_relative_to(source):
         raise ValueError('Model was not imported from the frozen training source')
     runtime = manifest['runtime']
@@ -240,7 +241,7 @@ def run(manifest_path, out):
                 lengths.clear()
                 hypothesis = model(batch)
                 errors, phones = phone_error_counts(reference, hypothesis)
-                if phones != int(references[index]['reference_phones']) or len(lengths) != 10:
+                if phones != int(references[index]['reference_phones']) or len(lengths) != layers(cfg['model']):
                     raise ValueError('Incomplete reference or encoder trace')
                 candidates = {}
                 if 'candidate_counts' in fields:

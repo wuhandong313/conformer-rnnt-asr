@@ -59,12 +59,16 @@ def stages(model):
             raise ValueError('Invalid compression placement')
         if item['detector']['type'] not in (
                 'cosine_diff', 'cosine_diff_peaks_only', 'cosine_context3_extrema',
-                'cosine_context3_peaks', 'cosine_diff_threshold'):
+                'cosine_context3_peaks', 'cosine_diff_threshold', 'uniform'):
             raise ValueError('Unsupported detector')
         if item['detector'].get('preprocess', 'none') != 'none':
             raise ValueError('Preprocessing requires its own MAC formula')
         mixer = item['mixer']
         kind = mixer['type']
+        if item['detector']['type'] == 'uniform':
+            rate = item['detector'].get('candidate_rate')
+            if kind != 'coverage_gate' or type(rate) not in (int, float) or not 0 < rate <= 1:
+                raise ValueError('Uniform candidates require a valid Gate7 candidate rate')
         if kind not in ('learned', 'hard', 'coverage_gate'):
             raise ValueError('Unsupported mixer')
         if kind == 'coverage_gate' and (item.get('window_size') != 7
@@ -143,8 +147,14 @@ def observed_trace(model, raw, row):
         return row['layer_frames'][site] if site < layers(model) else row['output_steps']
     trace = frame_trace(model, raw, retain)
     if 'candidate_counts' in row:
+        schedule = stages(model)
         for stage in trace['stages']:
             key = str(stage['after_layer'])
+            detector = schedule[stage['after_layer']]['detector']
+            if detector['type'] == 'uniform':
+                expected = max(1, int(stage['input_frames'] * detector['candidate_rate'] + 0.5))
+                if row['candidate_counts'].get(key) != expected:
+                    raise ValueError('Observed candidate count differs from the uniform grid')
             if key in row['candidate_counts']:
                 count = row['candidate_counts'][key]
                 if type(count) is not int or not stage['output_frames'] <= count <= stage['input_frames']:
@@ -241,6 +251,7 @@ def encoder_macs(model, trace):
         # routing also compares adjacent frames to determine each center's type.
         routed_context = (schedule[site]['detector']['type'] == 'cosine_context3_peaks'
                           and schedule[site]['mixer'].get('routing') == 'extrema_type')
+        # Uniform Gate7 still feeds six adjacent cosine distances to the two heads.
         out['detector_dots'] += (n - 1) * width * (2 if routed_context else 1)
         if schedule[site]['mixer']['type'] == 'coverage_gate':
             # Prediction precedes selection, so every candidate incurs the full MLP cost.

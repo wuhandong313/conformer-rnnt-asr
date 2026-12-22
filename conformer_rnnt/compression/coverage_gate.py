@@ -64,16 +64,35 @@ def device_anchors(mask: Tensor, lengths: Tensor) -> Tensor:
     return fixed.scatter_(1, path, True)[:, :time]
 
 
+def uniform_candidate_mask(lengths: Tensor, time: int, rate: float) -> Tensor:
+    """Sample the midpoint of each equal-width bin over valid frames only."""
+    n = lengths.long().clamp(0, time)[:, None]
+    count = (n.double() * rate + 0.5).long().clamp_min(1)
+    # For bin i, floor((i + 1/2) * n / count) avoids cumulative rounding drift.
+    i = torch.arange(time, device=n.device)[None, :]
+    centers = ((2 * i + 1) * n) // (2 * count)
+    centers = centers.masked_fill((i >= count) | (n == 0), time)
+    mask = torch.zeros((n.size(0), time + 1), device=n.device, dtype=torch.bool)
+    return mask.scatter_(1, centers, True)[:, :time]
+
+
 @torch.no_grad()
-def device_plan(distances: Tensor, lengths: Tensor, fraction: float, *, peaks_only: bool = False):
-    """Pack cosine candidates and protect their exact greedy anchors on device."""
-    mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
+def device_plan(distances: Tensor, lengths: Tensor, fraction: float, *, peaks_only: bool = False,
+                uniform_rate: Optional[float] = None):
+    """Pack candidates and protect their exact greedy anchors on device."""
+    if uniform_rate is not None:
+        mask = uniform_candidate_mask(lengths, distances.size(1) + 1, uniform_rate)
+    else:
+        mask = frame_mask_from_cosine_distances(distances, lengths, peaks_only=peaks_only)
     fixed = device_anchors(mask, lengths)
     time = mask.size(1)
     positions = torch.arange(time, device=mask.device).expand_as(mask)
     # Local maxima of the T-1 distances exclude endpoints and cannot be adjacent.
     # One slot is still needed for a nonempty signal without peaks.
-    capacity = max(1, (time - 2) // 2) if peaks_only else extrema_capacity(time)
+    if uniform_rate is not None:
+        capacity = max(1, int(time * uniform_rate + 0.5))
+    else:
+        capacity = max(1, (time - 2) // 2) if peaks_only else extrema_capacity(time)
     packed = positions.masked_fill(~mask, time).sort(dim=1).values[:, :capacity]
     existing = packed < time
     centers = packed.masked_fill(~existing, 0)
@@ -86,11 +105,15 @@ def device_plan(distances: Tensor, lengths: Tensor, fraction: float, *, peaks_on
 
 
 @torch.no_grad()
-def coverage_plan(distances: Tensor, lengths: Tensor, sizes: List[int], fraction: float):
-    """Find extrema and budget their centers, always retaining the coverage anchors."""
+def coverage_plan(distances: Tensor, lengths: Tensor, sizes: List[int], fraction: float, *,
+                  uniform_rate: Optional[float] = None):
+    """Budget candidate centers, always retaining the coverage anchors."""
     if max(sizes, default=0):
-        mask = frame_mask_from_cosine_distances(distances, lengths).cpu().numpy()
-        candidates = [np.flatnonzero(row).tolist() for row in mask]
+        if uniform_rate is not None:
+            mask = uniform_candidate_mask(lengths, distances.size(1) + 1, uniform_rate)
+        else:
+            mask = frame_mask_from_cosine_distances(distances, lengths)
+        candidates = [np.flatnonzero(row).tolist() for row in mask.cpu().numpy()]
     else:
         candidates = [[] for _ in sizes]
     anchors = [coverage_anchors(c, n) for c, n in zip(candidates, sizes)]
@@ -170,11 +193,12 @@ class CoverageGate(nn.Module):
 
     def __init__(
         self, feature_dim: int, candidate_fraction: float, *, dual_head: Optional[dict] = None,
-        batched_plan: bool = False,
+        batched_plan: bool = False, uniform_rate: Optional[float] = None,
     ) -> None:
         super().__init__()
         self.candidate_fraction = candidate_fraction
         self.batched_plan = batched_plan
+        self.uniform_rate = uniform_rate
         input_dim = 7 * feature_dim + 6
         if dual_head is None:
             # Retain the original state-dict keys for single-head checkpoints.
@@ -196,7 +220,9 @@ class CoverageGate(nn.Module):
         n = lengths.to(device=device, dtype=torch.long)
         use_device = self.batched_plan and device.type != "mps" and time > 0
         if use_device:
-            centers, existing, required, kept = device_plan(distances, n, self.candidate_fraction)
+            centers, existing, required, kept = device_plan(
+                distances, n, self.candidate_fraction, uniform_rate=self.uniform_rate,
+            )
             # Transfer counts once, never the full mask or ragged index lists.
             # Keep the exact batch maxima for Gumbel sampling, BatchNorm and RNN-T.
             sizes, counts, protected, outputs = torch.stack(
@@ -210,7 +236,9 @@ class CoverageGate(nn.Module):
                 candidates = [row[:count] for row, count in zip(centers.tolist(), counts)]
         else:
             sizes = lengths.tolist()
-            candidates, anchors, outputs = coverage_plan(distances, lengths, sizes, self.candidate_fraction)
+            candidates, anchors, outputs = coverage_plan(
+                distances, lengths, sizes, self.candidate_fraction, uniform_rate=self.uniform_rate,
+            )
             counts = [len(c) for c in candidates]
             protected = [len(a) for a in anchors]
         if any(size < 0 or size > time for size in sizes):

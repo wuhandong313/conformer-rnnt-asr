@@ -22,6 +22,8 @@ AUDIT = ROOT / 'output/phone69_460h_depth_sweep_20261220'
 STRIDE = Path('configs/server_phone69_460h_offline_native_stride4_none_s42_e50.yaml')
 FROZEN = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_s42_e20.yaml')
 STRIDE6 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_s42_e80.yaml')
+GATE6 = Path('configs/server_phone69_460h_depth_gate7_d128_l06_s42_e80.yaml')
+UNIFORM6 = Path('configs/server_phone69_460h_depth_gate7_uniform40_d128_l06_s42_e80.yaml')
 FROZEN_LARGE = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_b13000_s42_e20.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
 FAMILIES = ('gate7_d128', 'stride4_d128')
@@ -65,6 +67,25 @@ def load_plan():
             raise ValueError(f'Inconsistent training protocol: {recipe}')
         plan[recipe] = cfg
     return plan
+
+
+def with_uniform_gate7(plan):
+    """Keep the historical L06 protocol and change only its candidate generator."""
+    expected = yaml.safe_load(GATE6.read_text())
+    folder = Path(expected['paths']['exp_dir']).with_name(UNIFORM6.stem.replace('server_', 'exp_', 1))
+    expected['paths']['exp_dir'] = str(folder)
+    stage, = expected['model']['compression']['stages']
+    stage['detector'] = dict(type='uniform', candidate_rate=0.4)
+    if yaml.safe_load(UNIFORM6.read_text()) != expected:
+        raise ValueError('Uniform Gate7 must match original L06 except detector and experiment directory')
+    if STRIDE6 not in plan or UNIFORM6 in plan:
+        raise ValueError('Expected exactly one insertion after Stride4 L06')
+    result = {}
+    for recipe, cfg in plan.items():
+        result[recipe] = cfg
+        if recipe == STRIDE6:
+            result[UNIFORM6] = expected
+    return result
 
 
 def continuation_recipe(source, target):
@@ -256,25 +277,28 @@ def check_archive(plan, old):
     if Path(f"/proc/{old['controller_pid']}/cmdline").exists():
         raise RuntimeError('Previous controller has not retired')
     for recipe, record in zip(recipes, old['completed']):
-        if finished(recipe, plan[recipe]) != record:
+        resume = old.get('resume_plan') if recipe == STRIDE6 else None
+        if finished(recipe, plan[recipe], resume) != record:
             raise RuntimeError(f'Archived completion changed: {recipe}')
     return recipes[count]
 
 
 def handoff(plan, snapshot):
     old = read_json(snapshot)
+    if old.get('uniform_after_stride6'):
+        plan = with_uniform_gate7(plan)
     recipe = check_archive(plan, old)
     resume = old.get('resume_plan')
     priority = old.get('priority_resume')
     result = old.get('priority_result')
     if any((resume, priority, result)):
-        # The active Stride4 worker runs from its own pinned checkout.
-        # Keep its boundary and the already completed fine-tune intact.
-        if not (resume and priority and result and recipe == STRIDE6
+        # The resumed Stride4 may be active or already part of the verified prefix.
+        if not (resume and priority and result and resume['config'] == str(STRIDE6)
+                and (recipe == STRIDE6 or any(r['config'] == str(STRIDE6) for r in old['completed']))
                 and priority['config'] == str(FROZEN_LARGE)
                 and result == finished(FROZEN_LARGE, continuation_recipe(FROZEN, FROZEN_LARGE), priority)):
             raise RuntimeError('Missing or inconsistent priority training result')
-    check_first_run(recipe, plan[recipe], old['pid'], resume)
+    check_first_run(recipe, plan[recipe], old['pid'], resume if recipe == STRIDE6 else None)
     return old
 
 
@@ -321,7 +345,10 @@ def batch_handoff(plan, directory, commit):
     return old['completed'], priority, stride
 
 
-def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, batch_after_pause=None):
+def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, batch_after_pause=None,
+         uniform_after_stride6=False):
+    if uniform_after_stride6 and adopt_queue is None:
+        raise ValueError('Prioritizing uniform Gate7 requires an archived queue')
     os.chdir(ROOT)
     os.umask(0o077)
     AUDIT.mkdir(parents=True, exist_ok=False)
@@ -332,6 +359,7 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
     def state(status, **kwargs):
         save(AUDIT / 'queue_state.json', dict(status=status, updated_at=now(), controller_pid=os.getpid(),
              commit=commit, queued=pending, completed=completed, resume_plan=resume,
+             uniform_after_stride6=uniform_after_stride6,
              priority_resume=priority_resume, priority_result=priority_result, **kwargs))
 
     active = None
@@ -339,6 +367,12 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
         plan = load_plan()
         if adopt_queue is not None:
             old = handoff(plan, adopt_queue)
+            if uniform_after_stride6 and old['active'] != str(STRIDE6):
+                raise RuntimeError('Expected Stride4 L06 to still be active')
+            uniform_after_stride6 = uniform_after_stride6 or old.get('uniform_after_stride6', False)
+            if uniform_after_stride6:
+                plan = with_uniform_gate7(plan)
+                pending = list(map(str, plan))
             completed, adopt_first_pid = old['completed'], old['pid']
             resume = old.get('resume_plan')
             priority_resume = old.get('priority_resume')
@@ -376,6 +410,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
                  'scripts/server/phone69_placement_supplement.py', 'scripts/server/phone69_stride_sweep.py',
                  Path(previous.__file__).relative_to(ROOT), Path(__file__).resolve().relative_to(ROOT)]
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
+        if uniform_after_stride6:
+            files.append(UNIFORM6)
         if resume:
             files.append(FROZEN)
         if priority_resume:
@@ -397,8 +433,9 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
                 # The original worker keeps this lock until exit, even after its
                 # controller retires. Require its normal completion before dispatch.
                 cfg = plan.pop(first)
-                check_first_run(first, cfg, adopt_first_pid, resume)
-                completed.append(finished(first, cfg, resume))
+                active_resume = resume if first == STRIDE6 else None
+                check_first_run(first, cfg, adopt_first_pid, active_resume)
+                completed.append(finished(first, cfg, active_resume))
                 active = None
                 state('between_runs')
             for recipe, cfg in plan.items():
@@ -429,6 +466,8 @@ if __name__ == '__main__':
     adoption = parser.add_mutually_exclusive_group()
     adoption.add_argument('--adopt-first-pid', type=int, help='Wait for the existing first Gate7 worker instead of starting it again')
     adoption.add_argument('--adopt-queue', type=Path, help='Take over from a retired controller using its archived queue_state.json')
+    parser.add_argument('--uniform-after-stride6', action='store_true',
+                        help='Schedule the uniform-candidate L06 control immediately after the active Stride4 L06')
     adoption.add_argument('--priority-after-pause', type=Path, help='Insert frozen L1 before resuming the archived Stride4 run')
     adoption.add_argument('--batch-after-pause', type=Path, help='Resume frozen L1 with larger batches, then continue the original FP32 Stride4 run')
     main(**vars(parser.parse_args()))

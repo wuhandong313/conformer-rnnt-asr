@@ -238,10 +238,16 @@ class DepthSweepTests(unittest.TestCase):
                 os.umask(mask)
 
     def test_take_over_resumed_stride_preserves_priority_result_and_boundary(self):
+        for uniform in (False, True):
+            with self.subTest(uniform_after_stride6=uniform):
+                self._take_over_resumed_stride(uniform)
+
+    def _take_over_resumed_stride(self, uniform):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan = sweep.load_plan()
             first, stride, *pending = plan
+            expected = ([sweep.UNIFORM6] if uniform else []) + pending
             for recipe, cfg in plan.items():
                 cfg['paths']['exp_dir'] = str(root / recipe.stem)
             folder = root / stride.stem
@@ -274,8 +280,19 @@ class DepthSweepTests(unittest.TestCase):
 
             def release_worker(*args):
                 state = sweep.read_json(root / 'audit/queue_state.json')
-                for key in ('active', 'pid', 'queued', 'completed', 'resume_plan', 'priority_resume', 'priority_result'):
+                for key in ('active', 'pid', 'completed', 'resume_plan', 'priority_resume', 'priority_result'):
                     self.assertEqual(state[key], old[key])
+                self.assertEqual(state['queued'], list(map(str, expected)))
+                self.assertEqual(state['uniform_after_stride6'], uniform)
+                deployment = sweep.read_json(root / 'audit/deployment.json')
+                self.assertEqual(deployment['queued'], [str(stride), *state['queued']])
+                self.assertEqual(str(sweep.UNIFORM6) in deployment['source_hashes'], uniform)
+                if uniform:
+                    self.assertEqual(deployment['source_hashes'][str(sweep.UNIFORM6)], sweep.sha(sweep.UNIFORM6))
+                    # A subsequent handoff must keep the inserted job exactly once.
+                    replay = root / 'queued.json'
+                    sweep.save(replay, dict(state, controller_pid=99999999))
+                    self.assertEqual(sweep.handoff(plan, replay)['queued'], state['queued'])
                 sweep.save(folder / 'run.json', dict(run, status='trained'))
 
             mask = os.umask(0o077)
@@ -293,14 +310,27 @@ class DepthSweepTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             sweep.handoff(plan, snapshot)
                     sweep.save(snapshot, old)
-                    sweep.main(adopt_queue=snapshot)
-                    self.assertEqual([call.args[0] for call in start.call_args_list], pending)
+                    sweep.main(adopt_queue=snapshot, uniform_after_stride6=uniform)
+                    self.assertEqual([call.args[0] for call in start.call_args_list], expected)
                     state = sweep.read_json(root / 'audit/queue_state.json')
                     self.assertEqual(state['status'], 'complete')
                     self.assertEqual(state['priority_result'], priority)
-                    self.assertEqual([r['config'] for r in state['completed']], list(map(str, sweep.RECIPES)))
+                    self.assertEqual([r['config'] for r in state['completed']], list(map(str, [first, stride, *expected])))
+                    self.assertEqual(sweep.read_json(snapshot), old)
             finally:
                 os.umask(mask)
+
+    def test_uniform_gate7_rejects_other_protocol_changes_and_duplicates(self):
+        plan = sweep.load_plan()
+        with self.assertRaises(ValueError):
+            sweep.with_uniform_gate7(sweep.with_uniform_gate7(plan))
+        cfg = yaml.safe_load(sweep.UNIFORM6.read_text())
+        cfg['training']['early_stopping']['min_delta'] = 0.03
+        with tempfile.TemporaryDirectory() as tmp:
+            changed = Path(tmp) / sweep.UNIFORM6.name
+            changed.write_text(yaml.safe_dump(cfg))
+            with patch.object(sweep, 'UNIFORM6', changed), self.assertRaisesRegex(ValueError, 'original L06'):
+                sweep.with_uniform_gate7(plan)
 
     def test_require_valid_early_stop_and_epoch_boundary(self):
         recipe, cfg = next(iter(sweep.load_plan().items()))

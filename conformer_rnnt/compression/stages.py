@@ -51,7 +51,15 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
             normalized.append(deepcopy(stage))
             continue
         detector = deepcopy(stage.get("detector", {"type": "cosine_diff"}))
-        if isinstance(detector, dict) and detector.get("type") == "cosine_diff_threshold":
+        mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
+        if isinstance(detector, dict) and detector.get("type") == "uniform":
+            rate = detector.get("candidate_rate")
+            if (set(detector) - {"type", "candidate_rate", "preprocess"}
+                    or detector.get("preprocess", "none") != "none"
+                    or type(rate) not in (int, float) or not 0 < rate <= 1
+                    or not isinstance(mixer, dict) or mixer.get("type") != "coverage_gate"):
+                raise ValueError("Uniform candidates require coverage_gate and candidate_rate in (0, 1]")
+        elif isinstance(detector, dict) and detector.get("type") == "cosine_diff_threshold":
             build_detector(detector)  # Validate and preserve the calibrated thresholds in checkpoints.
         elif (not isinstance(detector, dict)
                 or set(detector) - {"type", "preprocess"}
@@ -60,7 +68,6 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
                 )
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
-        mixer = deepcopy(stage.get("mixer", {"type": "learned"}))
         if isinstance(mixer, dict) and mixer.get("type") == "coverage_gate":
             fraction = mixer.get("candidate_fraction")
             if "dual_head" in mixer:
@@ -71,10 +78,10 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
                     raise ValueError("Coverage gate dual_head requires positive integer trunk and head widths")
             if (set(mixer) - {"type", "candidate_fraction", "dual_head"}
                     or type(fraction) not in (int, float) or not 0 < fraction <= 1
-                    or detector["type"] != "cosine_diff" or stage.get("window_size") != 7
+                    or detector["type"] not in ("cosine_diff", "uniform") or stage.get("window_size") != 7
                     or stage.get("weight_predictor_mode") != "frames_and_distances"
                     or stage.get("neighborhood_radius", 0) != 0):
-                raise ValueError("Coverage gate requires seven frames, adjacent cosine and a candidate fraction")
+                raise ValueError("Coverage gate requires seven frames, cosine or uniform candidates and a fraction")
             normalized.append({
                 "after_layer": layer, "detector": {**detector, "preprocess": "none"},
                 "mixer": mixer, "window_size": 7, "weight_predictor_mode": "frames_and_distances",
@@ -183,6 +190,7 @@ class CompressionSchedule(torch.nn.Module):
                 mixer = stage["mixer"]
                 modules.append(CoverageGate(
                     dim, mixer["candidate_fraction"], dual_head=mixer.get("dual_head"),
+                    uniform_rate=stage["detector"].get("candidate_rate"),
                     batched_plan=execution_backend == "batched",
                 ))
                 continue
