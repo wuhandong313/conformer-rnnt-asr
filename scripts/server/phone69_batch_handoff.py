@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-shot FP32 batch handoff for the frozen-L1 priority worker and its paused Stride4 successor."""
+"""Switch the active FP32 queue at a verified, resumable epoch boundary."""
 
 import argparse
 import fcntl
@@ -39,16 +39,21 @@ def wait_for(pid, expected, timeout):
         time.sleep(0.02)
 
 
-def verify_identity(queue, run, controller, worker):
+def verify_identity(queue, run, controller, worker, *, c60=False):
+    recipe = sweep.UNIFORM6 if c60 else sweep.FROZEN
+    control = process(controller)[1]
+    expected = (control[-4:-2] == ['scripts/server/phone69_depth_sweep.py', '--adopt-queue']
+                and control[-1] == '--uniform-after-stride6' if c60 else
+                control[-3:-1] == ['scripts/server/phone69_depth_sweep.py', '--priority-after-pause'])
     require(controller > 1 and worker > 1 and queue['controller_pid'] == controller
             and queue['pid'] == run['pid'] == worker and queue['status'] == run['status'] == 'training'
-            and queue['active'] == run['config'] == str(sweep.FROZEN)
-            and queue['commit'] == run['code_commit'] and run['config_sha256'] == sha(sweep.FROZEN)
+            and queue['active'] == run['config'] == str(recipe)
+            and queue['commit'] == run['code_commit'] and run['config_sha256'] == sha(recipe)
             and run['precision'] == '32-true' and run['max_token_limit'] == 6500
-            and not run.get('resume_checkpoint') and run['initial_weights']['frozen_parameters'] == 394880,
+            and not run.get('resume_checkpoint')
+            and (not run.get('initial_weights') if c60 else run['initial_weights']['frozen_parameters'] == 394880),
             'Unexpected queue, worker or source configuration')
-    require(process(worker)[1][-2:] == [sweep.previous.TRAIN, str(sweep.FROZEN)]
-            and process(controller)[1][-3:-1] == ['scripts/server/phone69_depth_sweep.py', '--priority-after-pause'],
+    require(process(worker)[1][-2:] == [sweep.previous.TRAIN, str(recipe)] and expected,
             'Training or controller command changed')
 
 
@@ -56,6 +61,7 @@ def verify_boundary(run, folder, epoch, step):
     import torch
 
     path = Path(run['epoch_boundary_checkpoint'])
+    frozen = run['config'] == str(sweep.FROZEN)
     expected = dict(resume_at_epoch_boundary=True, resume_completed_epochs=epoch,
                     resume_global_step=step, previous_max_token_limit=6500)
     require(path.parent == folder / 'checkpoints' and path.name.startswith(
@@ -68,7 +74,7 @@ def verify_boundary(run, folder, epoch, step):
     require(cp['epoch'] == epoch and cp['global_step'] == step and cp['phone69_epoch_boundary'] == expected
             and cp['loops']['fit_loop']['epoch_progress']['current']['completed'] == epoch
             and cp['offline_native_definition'] == run['offline_native_definition']
-            and cp['hyper_parameters']['freeze_input_and_first_layer'] is True
+            and cp['hyper_parameters'].get('freeze_input_and_first_layer', False) is frozen
             and cp['hyper_parameters']['max_token_limit'] == 6500
             and states and max(int(s['step']) for s in states.values()) == step
             and cp['lr_schedulers'][0]['last_epoch'] == step and best_path.is_file()
@@ -77,24 +83,34 @@ def verify_boundary(run, folder, epoch, step):
                 optimizer_states=len(states), best=str(best_path), best_loss=float(best['best_model_score']))
 
 
-def transition(controller, worker, epoch, step, archive):
+def transition(controller, worker, epoch, step, archive, *, c60=False):
     old = sweep.AUDIT
     queue = sweep.read_json(old / 'queue_state.json')
-    folder = Path(yaml.safe_load(sweep.FROZEN.read_text())['paths']['exp_dir'])
+    recipe = sweep.UNIFORM6 if c60 else sweep.FROZEN
+    folder = Path(yaml.safe_load(recipe.read_text())['paths']['exp_dir'])
     current = folder / 'run.json'
     start = sweep.read_json(current)
-    verify_identity(queue, start, controller, worker)
+    verify_identity(queue, start, controller, worker, c60=c60)
     require(archive.parent == old.parent and not os.path.lexists(archive)
             and 0 < epoch == start['epoch'] < start['epochs'] and step > start['global_step']
             and start['epoch_boundary_metadata']['resume_completed_epochs'] == epoch - 1
             and (epoch == 1 or step * (epoch - 1) == start['epoch_boundary_metadata']['resume_global_step'] * epoch)
-            and queue['queued'] == list(map(str, list(sweep.RECIPES)[1:]))
+            and queue['queued'] == list(map(str, list(sweep.RECIPES)[2 if c60 else 1:]))
             and queue['resume_plan']['config'] == str(sweep.STRIDE6), 'Unexpected archive, epoch or pending queue')
     stride = yaml.safe_load(sweep.STRIDE6.read_text())
-    sweep.check_resume(sweep.STRIDE6, stride, queue['resume_plan'])
-    paths = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)['paths']
-    require(not os.path.lexists(paths['from_checkpoint'])
-            and not (folder / 'train.resume.json').exists(), 'Previously resumed run')
+    require(not (folder / 'train.resume.json').exists(), 'Previously resumed run')
+    if c60:
+        plan = sweep.with_c60(sweep.with_uniform_gate7(sweep.load_plan()))
+        require(queue['uniform_after_stride6'] and queue.get('priority_result') and
+                queue['completed'] == [sweep.finished(sweep.GATE6, plan[sweep.GATE6]),
+                                       sweep.finished(sweep.STRIDE6, stride, queue['resume_plan'])],
+                'Completed L06 prefix changed')
+        for key in (sweep.C60, *list(sweep.RECIPES)[2:]):
+            require(not os.path.lexists(plan[key]['paths']['exp_dir']), 'Destination already exists')
+    else:
+        sweep.check_resume(sweep.STRIDE6, stride, queue['resume_plan'])
+        paths = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)['paths']
+        require(not os.path.lexists(paths['from_checkpoint']), 'Previously resumed run')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'])
     print(f'{now()} Watching PID {worker} through epoch {epoch}, step {step}', flush=True)
     while True:
@@ -105,13 +121,13 @@ def transition(controller, worker, epoch, step, archive):
             require(run['global_step'] == step, 'Incorrect epoch step')
             break
         if run['global_step'] < step - 100:
-            verify_identity(queue, run, controller, worker)
+            verify_identity(queue, run, controller, worker, c60=c60)
             time.sleep(1)
         else:
             require(process(worker)[0] is not None, 'Worker exited')
             time.sleep(0.01)
 
-    verify_identity(queue, run, controller, worker)
+    verify_identity(queue, run, controller, worker, c60=c60)
     os.kill(worker, signal.SIGSTOP)
     try:
         wait_for(worker, 'T', 3)
@@ -121,12 +137,12 @@ def transition(controller, worker, epoch, step, archive):
                 'Run, queue or source changed before handoff')
         proof = verify_boundary(run, folder, epoch, step)
         save(old / 'verified_boundary.json', dict(proof, run=run, utc=now()))
-        for experiment in (folder, Path(stride['paths']['exp_dir'])):
+        for experiment in ((folder,) if c60 else (folder, Path(stride['paths']['exp_dir']))):
             backup = old / 'pre_batch_best' / experiment.name
             backup.mkdir(parents=True)
             for path in (experiment / 'checkpoints').glob('val-*.ckpt'):
                 os.link(path, backup / path.name)
-        verify_identity(queue, run, controller, worker)
+        verify_identity(queue, run, controller, worker, c60=c60)
         os.kill(controller, signal.SIGTERM)
         wait_for(controller, None, 10)
         os.kill(worker, signal.SIGTERM)
@@ -137,7 +153,7 @@ def transition(controller, worker, epoch, step, archive):
     final = sweep.read_json(current)
     require(final['pid'] == worker and final['status'] == 'interrupted' and final['global_step'] == step
             and final['epoch_boundary_checkpoint'] == run['epoch_boundary_checkpoint'], 'Unexpected retirement state')
-    save(old / 'paused_frozen.json', dict(proof, run=final, utc=now()))
+    save(old / ('paused_uniform.json' if c60 else 'paused_frozen.json'), dict(proof, run=final, utc=now()))
     old.rename(archive)
     print(f'{now()} Verified {step} steps. Starting FP32 queue.', flush=True)
 
@@ -147,6 +163,7 @@ if __name__ == '__main__':
     for key in ('controller', 'worker', 'epoch', 'step'):
         parser.add_argument('--' + key, type=int, required=True)
     parser.add_argument('--archive', type=Path, required=True)
+    parser.add_argument('--c60', action='store_true', help='Pause uniform L06 and run extrema L06 at 60%%')
     args = parser.parse_args()
     os.chdir(sweep.ROOT)
     os.umask(0o077)
@@ -154,6 +171,6 @@ if __name__ == '__main__':
     # experiment volume can block even nonblocking flock calls on its NFS client.
     with sweep.previous.LOCK.with_name('phone69_460h_batch_switch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        transition(args.controller, args.worker, args.epoch, args.step, args.archive.resolve())
+        transition(args.controller, args.worker, args.epoch, args.step, args.archive.resolve(), c60=args.c60)
     os.execv(sys.executable, [sys.executable, '-u', 'scripts/server/phone69_depth_sweep.py',
-                              '--batch-after-pause', str(args.archive)])
+                              '--c60-after-pause' if args.c60 else '--batch-after-pause', str(args.archive)])

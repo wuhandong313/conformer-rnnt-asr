@@ -24,6 +24,7 @@ FROZEN = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_
 STRIDE6 = Path('configs/server_phone69_460h_depth_stride4_d128_l06_s42_e80.yaml')
 GATE6 = Path('configs/server_phone69_460h_depth_gate7_d128_l06_s42_e80.yaml')
 UNIFORM6 = Path('configs/server_phone69_460h_depth_gate7_uniform40_d128_l06_s42_e80.yaml')
+C60 = Path('configs/server_phone69_460h_depth_gate7_c60_d128_l06_s42_e80.yaml')
 FROZEN_LARGE = Path('configs/server_phone69_460h_stride1_freeze_l1_gate7_dual_head_ft_b13000_s42_e20.yaml')
 DEPTHS = (6, 8, 10, 12, 14)
 FAMILIES = ('gate7_d128', 'stride4_d128')
@@ -85,6 +86,25 @@ def with_uniform_gate7(plan):
         result[recipe] = cfg
         if recipe == STRIDE6:
             result[UNIFORM6] = expected
+    return result
+
+
+def with_c60(plan):
+    """Insert a fresh extrema run before the paused uniform control."""
+    expected = yaml.safe_load(GATE6.read_text())
+    expected['paths']['exp_dir'] = str(Path(expected['paths']['exp_dir']).with_name(
+        C60.stem.replace('server_', 'exp_', 1)))
+    stage, = expected['model']['compression']['stages']
+    if stage['mixer']['candidate_fraction'] != 0.75:
+        raise ValueError('Expected the original 75% L06 recipe')
+    stage['mixer']['candidate_fraction'] = 0.60
+    if yaml.safe_load(C60.read_text()) != expected or UNIFORM6 not in plan or C60 in plan:
+        raise ValueError('C60 must change only the budget and destination of the original L06')
+    result = {}
+    for recipe, cfg in plan.items():
+        if recipe == UNIFORM6:
+            result[C60] = expected
+        result[recipe] = cfg
     return result
 
 
@@ -345,7 +365,24 @@ def batch_handoff(plan, directory, commit):
     return old['completed'], priority, stride
 
 
+def uniform_handoff(plan, directory, commit):
+    old = read_json(directory / 'queue_state.json')
+    paused = read_json(directory / 'paused_uniform.json')
+    run = paused['run']
+    if (check_archive(plan, old) != UNIFORM6 or old['pid'] != run['pid']
+            or old['commit'] != run['code_commit'] or run['config'] != str(UNIFORM6)
+            or Path(f"/proc/{run['pid']}/cmdline").exists() or not old['uniform_after_stride6']):
+        raise RuntimeError('Expected a paused uniform L06 run')
+    recovery = dict(config=str(UNIFORM6), repo=str(ROOT), commit=commit,
+                    source_commit=run['code_commit'], pid=run['pid'],
+                    checkpoint=run['epoch_boundary_checkpoint'], metadata=run['epoch_boundary_metadata'],
+                    sha256=paused['boundary_sha256'])
+    check_resume(UNIFORM6, plan[UNIFORM6], recovery)
+    return old, recovery
+
+
 def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, batch_after_pause=None,
+         c60_after_pause=None,
          uniform_after_stride6=False):
     if uniform_after_stride6 and adopt_queue is None:
         raise ValueError('Prioritizing uniform Gate7 requires an archived queue')
@@ -354,12 +391,13 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
     AUDIT.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     pending, completed = list(map(str, RECIPES)), []
-    resume = priority_resume = priority_result = None
+    resume = priority_resume = priority_result = uniform_resume = None
 
     def state(status, **kwargs):
         save(AUDIT / 'queue_state.json', dict(status=status, updated_at=now(), controller_pid=os.getpid(),
              commit=commit, queued=pending, completed=completed, resume_plan=resume,
              uniform_after_stride6=uniform_after_stride6,
+             uniform_resume=uniform_resume,
              priority_resume=priority_resume, priority_result=priority_result, **kwargs))
 
     active = None
@@ -381,6 +419,14 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
             completed, resume = paused_handoff(plan, priority_after_pause)
         elif batch_after_pause is not None:
             completed, priority_resume, resume = batch_handoff(plan, batch_after_pause, commit)
+        elif c60_after_pause is not None:
+            plan = with_uniform_gate7(plan)
+            old, uniform_resume = uniform_handoff(plan, c60_after_pause, commit)
+            completed = old['completed']
+            resume, priority_resume, priority_result = old['resume_plan'], old['priority_resume'], old['priority_result']
+            uniform_after_stride6 = True
+            plan = with_c60(plan)
+            pending = list(map(str, plan))
         for record in completed:
             pending.pop(0)
             plan.pop(Path(record['config']))
@@ -398,7 +444,7 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
             pending.insert(0, str(FROZEN))
         first = next(iter(plan))
         for recipe, cfg in plan.items():
-            if any(item and str(recipe) == item['config'] for item in (resume, priority_resume)):
+            if any(item and str(recipe) == item['config'] for item in (resume, priority_resume, uniform_resume)):
                 continue
             if recipe == first and adopt_first_pid is not None:
                 check_first_run(recipe, cfg, adopt_first_pid)
@@ -412,6 +458,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
         files.extend(sorted(Path('conformer_rnnt').rglob('*.py')))
         if uniform_after_stride6:
             files.append(UNIFORM6)
+        if uniform_resume:
+            files.append(C60)
         if resume:
             files.append(FROZEN)
         if priority_resume:
@@ -420,7 +468,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
         save(AUDIT / 'deployment.json', dict(commit=commit, source_hashes=hashes, queued=pending,
                                              adopt_first_pid=adopt_first_pid, resume_plan=resume,
                                              priority_resume=priority_resume,
-                                             archived_queue=str(adopt_queue or batch_after_pause or '') or None))
+                                             uniform_resume=uniform_resume,
+                                             archived_queue=str(adopt_queue or batch_after_pause or c60_after_pause or '') or None))
         save(AUDIT / 'predecessor.json', wait_for_nine(state))
         if adopt_first_pid is None:
             state('waiting_for_lock')
@@ -451,6 +500,8 @@ def main(*, adopt_first_pid=None, adopt_queue=None, priority_after_pause=None, b
                     priority_result = run_one(recipe, cfg, lock, state, resume=priority_resume)
                 elif resume and active == resume['config']:
                     completed.append(run_one(recipe, cfg, lock, state, resume=resume))
+                elif uniform_resume and recipe == UNIFORM6:
+                    completed.append(run_one(recipe, cfg, lock, state, resume=uniform_resume))
                 else:
                     completed.append(run_one(recipe, cfg, lock, state))
                 active = None
@@ -470,4 +521,5 @@ if __name__ == '__main__':
                         help='Schedule the uniform-candidate L06 control immediately after the active Stride4 L06')
     adoption.add_argument('--priority-after-pause', type=Path, help='Insert frozen L1 before resuming the archived Stride4 run')
     adoption.add_argument('--batch-after-pause', type=Path, help='Resume frozen L1 with larger batches, then continue the original FP32 Stride4 run')
+    adoption.add_argument('--c60-after-pause', type=Path, help='Train Gate7 C60 before resuming uniform L06')
     main(**vars(parser.parse_args()))
