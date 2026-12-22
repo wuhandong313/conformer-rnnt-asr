@@ -1,4 +1,4 @@
-# Phone69 depth sweep, 10 Conformer layers. Four-frame stacking, full attention and no additional compression.
+# Phone69 depth sweep, 10 Conformer layers. Four-frame stacking (4 x 64 = 256), full attention and no additional compression.
 paths:
   dataset_path: /test21/librispeech
   global_stats_path: /test21/librispeech/global_stats.json
@@ -48,8 +48,8 @@ training:
   min_epochs: 40
   early_stopping:
     monitor: Losses/val_loss
-    patience_epochs: 15
-    min_delta: 0.01
+    patience_epochs: 12
+    min_delta: 0.03
 data:
   sample_rate: 16000
   n_fft: 400
@@ -76,6 +76,7 @@ data:
   test_subset: test-clean
 trainer:
   accelerator: cuda
+  precision: 32-true
   strategy: auto
   devices: 1
   num_nodes: 1
