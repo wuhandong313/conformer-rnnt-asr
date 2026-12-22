@@ -303,7 +303,7 @@ class CustomDataset(torch.utils.data.Dataset):
         ]
 
         assert len(idx_target_lengths) > 0
-        if phone69_batching is not None:
+        if phone69_batching is not None and "max_padded_frames" in phone69_batching:
             if not getattr(sp_model, "is_phone_tokenizer", False) or not rnnt_vocab or not hasattr(base_dataset, "offsets"):
                 raise ValueError("Duration batching requires cached Phone69 RNN-T data")
             self.batches = _cached_phone_batches(
@@ -634,9 +634,10 @@ class LibriSpeechRNNTModule(LightningModule):
         self.phone69_mel_cache = phone69_mel_cache
         if phone69_batching is not None:
             if (not phone69_mel_cache or not isinstance(phone69_batching, dict)
-                    or set(phone69_batching) != {"max_padded_frames", "phone_bucket_width", "validation_token_limit"}
+                    or set(phone69_batching) not in ({"validation_token_limit"},
+                                                      {"max_padded_frames", "phone_bucket_width", "validation_token_limit"})
                     or any(type(n) is not int or n <= 0 for n in phone69_batching.values())):
-                raise ValueError("Expected cached Phone69 data with positive frame, bucket and validation limits")
+                raise ValueError("Expected a positive validation limit and optionally both duration batching limits")
         self.phone69_batching = phone69_batching
         self._stats_path = global_stats_path
         self.encoder_stride = time_reduction_stride
@@ -1335,7 +1336,7 @@ class LibriSpeechRNNTModule(LightningModule):
         )
 
     def val_dataloader(self):
-        # Keep the original validation batches when training switches to larger, duration-aware batches.
+        # Pin validation independently of the training budget and optional duration bucketing.
         validation_limit = (self.phone69_batching or {}).get("validation_token_limit", self.max_token_limit)
         dataset = torch.utils.data.ConcatDataset(
             [

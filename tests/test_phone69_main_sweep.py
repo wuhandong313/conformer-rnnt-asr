@@ -104,3 +104,94 @@ class MainSweepTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'failed' if failure else 'complete')
                 self.assertEqual(len(result['completed']), 3 if failure else 16)
                 self.assertEqual(len(result['queued']), 12 if failure else 0)
+
+    def test_larger_batches_keep_models_validation_and_completed_pair(self):
+        import copy
+        from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
+
+        old = sweep.load_plan()
+        plan = sweep.large_plan(old)
+        self.assertEqual(len(plan), 16)
+        self.assertEqual(len({v['paths']['exp_dir'] for v in plan.values()}), 16)
+        for source, target in zip(old, plan):
+            with self.subTest(config=target):
+                cfg = copy.deepcopy(old[source])
+                if source in sweep.REUSED:
+                    self.assertEqual((target, plan[target]), (source, cfg))
+                    continue
+                self.assertEqual(target.name, source.name.replace('_s42_', '_b8300_s42_'))
+                cfg['data'].update(max_token_limit=8300, phone69_batching={'validation_token_limit': 6500})
+                if source == sweep.GATE8:
+                    cfg['paths']['from_checkpoint'] = cfg['paths']['exp_dir'] + '/checkpoints/batch-source.ckpt'
+                else:
+                    cfg['paths']['exp_dir'] = cfg['paths']['exp_dir'].replace('_s42_', '_b8300_s42_')
+                self.assertEqual(plan[target], cfg)
+        cfg = copy.deepcopy(list(plan.values())[2])
+        cfg['paths']['global_stats_path'] = 'assets/statistics/global_stats.json'
+        model = LibriSpeechRNNTModule.from_config(cfg)
+        with patch.object(model, '_dataset', return_value=[]), \
+                patch('conformer_rnnt.lightning_module.CustomDataset', return_value=[1]) as dataset:
+            model.train_dataloader()
+            self.assertEqual(dataset.call_args.kwargs['max_token_limit'], 8300)
+            model.val_dataloader()
+            self.assertEqual(dataset.call_args.kwargs['max_token_limit'], 6500)
+        for bad in ({'validation_token_limit': 0}, {'validation_token_limit': 6500, 'phone_bucket_width': 8}):
+            cfg['data']['phone69_batching'] = bad
+            with self.assertRaises(ValueError):
+                LibriSpeechRNNTModule.from_config(cfg)
+
+    def test_switch_only_approved_live_l08_worker(self):
+        original = sweep.load_plan()
+        active = sweep.GATE8
+        done = [dict(config=str(p)) for p in sweep.REUSED]
+        queue = dict(status='training', active=str(active), completed=done, controller_pid=31, pid=44,
+                     commit='old', queued=list(map(str, list(original)[3:])))
+        run = dict(epoch=2, min_epochs=40, global_step=4100, pid=44, status='training', precision='32-true',
+                   max_token_limit=6500, config=str(active), config_sha256=sweep.sha(active), code_commit='old',
+                   resume_checkpoint=None, epoch_boundary_metadata=dict(resume_completed_epochs=1,
+                                                                        resume_global_step=2531))
+        commands = {31: ['python', '-u', 'scripts/server/phone69_main_sweep.py'],
+                    44: ['python', '-u', sweep.serial.TRAIN, str(active)]}
+        with patch.object(sweep, 'verified_prefix', return_value=done), \
+                patch.object(sweep.depth, 'read_json', side_effect=lambda p: queue if p.name == 'queue_state.json' else run), \
+                patch.object(sweep.handoff, 'process', side_effect=lambda pid: ('S', commands[pid])), \
+                patch.object(sweep.handoff, 'retire_at_boundary') as pause:
+            sweep.pause_main(31, 44)
+            self.assertEqual(pause.call_args.args[:4], (31, 44, 2, 5062))
+            for change in (dict(pid=55), dict(global_step=5062), dict(config_sha256='other')):
+                with patch.dict(run, change), self.assertRaises(RuntimeError):
+                    sweep.pause_main(31, 44)
+            with patch.dict(queue, queued=queue['queued'][:-1]), self.assertRaises(RuntimeError):
+                sweep.pause_main(31, 44)
+            pause.assert_called_once()
+
+    def test_only_first_job_resumes_the_selected_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = sweep.load_plan()
+            plan = sweep.large_plan(original)
+            for recipe, cfg in plan.items():
+                folder = root / recipe.stem
+                cfg['paths']['exp_dir'] = str(folder)
+                if cfg['paths']['from_checkpoint']:
+                    cfg['paths']['from_checkpoint'] = str(folder / 'checkpoints/batch-source.ckpt')
+            pending = list(plan)[2:]
+            old = [dict(config=str(p)) for p in sweep.REUSED]
+            resume = dict(config=str(pending[0]), source_config=str(sweep.GATE8), checkpoint='e02.ckpt')
+            calls = []
+
+            def start(recipe, cfg, lock, state, *, resume=None):
+                calls.append((recipe, cfg['data']['max_token_limit'], resume))
+                return dict(config=str(recipe))
+
+            mask = os.umask(0o077)
+            self.addCleanup(os.umask, mask)
+            with patch.object(sweep, 'AUDIT', root / 'audit'), patch.object(sweep.serial, 'LOCK', root / 'lock'), \
+                    patch.object(sweep, 'large_plan', return_value=plan), \
+                    patch.object(sweep, 'verified_prefix', return_value=old), \
+                    patch.object(sweep, 'recovery', return_value=resume), \
+                    patch.object(sweep.serial, 'wait_gpu'), patch.object(sweep.depth, 'run_one', side_effect=start):
+                sweep.main(batch_after_pause=True)
+            self.assertEqual(calls, [(p, 8300, resume if p == pending[0] else None) for p in pending])
+            result = sweep.depth.read_json(root / 'audit/queue_state.json')
+            self.assertEqual((result['status'], len(result['completed'])), ('complete', 16))

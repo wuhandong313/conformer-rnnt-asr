@@ -111,6 +111,19 @@ def transition(controller, worker, epoch, step, archive, *, c60=False):
         sweep.check_resume(sweep.STRIDE6, stride, queue['resume_plan'])
         paths = sweep.continuation_recipe(sweep.FROZEN, sweep.FROZEN_LARGE)['paths']
         require(not os.path.lexists(paths['from_checkpoint']), 'Previously resumed run')
+
+    def verify(run):
+        verify_identity(queue, run, controller, worker, c60=c60)
+
+    retire_at_boundary(controller, worker, epoch, step, archive, old, folder, queue, verify,
+                       (folder,) if c60 else (folder, Path(stride['paths']['exp_dir'])),
+                       'paused_uniform.json' if c60 else 'paused_frozen.json')
+
+
+def retire_at_boundary(controller, worker, epoch, step, archive, old, folder, queue, verify,
+                       backup_folders, pause_file):
+    """Retire only the pinned worker and controller after verifying a full epoch checkpoint."""
+    current = folder / 'run.json'
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'])
     print(f'{now()} Watching PID {worker} through epoch {epoch}, step {step}', flush=True)
     while True:
@@ -121,13 +134,13 @@ def transition(controller, worker, epoch, step, archive, *, c60=False):
             require(run['global_step'] == step, 'Incorrect epoch step')
             break
         if run['global_step'] < step - 100:
-            verify_identity(queue, run, controller, worker, c60=c60)
+            verify(run)
             time.sleep(1)
         else:
             require(process(worker)[0] is not None, 'Worker exited')
             time.sleep(0.01)
 
-    verify_identity(queue, run, controller, worker, c60=c60)
+    verify(run)
     os.kill(worker, signal.SIGSTOP)
     try:
         wait_for(worker, 'T', 3)
@@ -137,12 +150,12 @@ def transition(controller, worker, epoch, step, archive, *, c60=False):
                 'Run, queue or source changed before handoff')
         proof = verify_boundary(run, folder, epoch, step)
         save(old / 'verified_boundary.json', dict(proof, run=run, utc=now()))
-        for experiment in ((folder,) if c60 else (folder, Path(stride['paths']['exp_dir']))):
+        for experiment in backup_folders:
             backup = old / 'pre_batch_best' / experiment.name
             backup.mkdir(parents=True)
             for path in (experiment / 'checkpoints').glob('val-*.ckpt'):
                 os.link(path, backup / path.name)
-        verify_identity(queue, run, controller, worker, c60=c60)
+        verify(run)
         os.kill(controller, signal.SIGTERM)
         wait_for(controller, None, 10)
         os.kill(worker, signal.SIGTERM)
@@ -153,7 +166,7 @@ def transition(controller, worker, epoch, step, archive, *, c60=False):
     final = sweep.read_json(current)
     require(final['pid'] == worker and final['status'] == 'interrupted' and final['global_step'] == step
             and final['epoch_boundary_checkpoint'] == run['epoch_boundary_checkpoint'], 'Unexpected retirement state')
-    save(old / ('paused_uniform.json' if c60 else 'paused_frozen.json'), dict(proof, run=final, utc=now()))
+    save(old / pause_file, dict(proof, run=final, utc=now()))
     old.rename(archive)
     print(f'{now()} Verified {step} steps. Starting FP32 queue.', flush=True)
 
