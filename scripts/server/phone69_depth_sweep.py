@@ -136,6 +136,12 @@ def finished(recipe, cfg, resume=None):
         if (run['code_commit'] != resume['commit'] or run['resume_checkpoint'] != resume['checkpoint']
                 or any(run.get(k) != v for k, v in resume['metadata'].items())):
             raise RuntimeError(f'{recipe} did not resume from the pinned epoch boundary')
+        if cfg['paths'].get('history') and (
+                epoch <= resume['metadata']['resume_completed_epochs']
+                or run.get('history') != cfg['paths']['history']
+                or run.get('early_stopping') != training['early_stopping']
+                or run['best_validation_loss'] > resume['best_validation_loss']):
+            raise RuntimeError(f'Historical continuation failed validation: {recipe}')
     elif run['resume_checkpoint']:
         raise RuntimeError(f'Unexpected resume: {recipe}')
     if recipe == FROZEN_LARGE:
@@ -251,19 +257,25 @@ def run_one(recipe, cfg, lock, state, *, resume=None):
     if not resume:
         (folder / 'train.commit').write_text(commit + '\n')
         (folder / 'train.config.sha256').write_text(f'{sha(recipe)}  {recipe}\n')
+    # Completed archives start in separate directories. Only interrupted
+    # in-place runs use the previous log and train.resume.json.
+    origin = resume
+    if not resume and cfg['paths'].get('history'):
+        origin = dict(cfg['paths']['history'], config=str(recipe), commit=commit,
+                      checkpoint=cfg['paths']['from_checkpoint'])
     with (folder / 'train.log').open('ab' if resume else 'xb') as log:
         child = subprocess.Popen(cmd, cwd=repo, stdin=subprocess.DEVNULL, env=env, stdout=log, stderr=subprocess.STDOUT,
                                  pass_fds=(lock.fileno(),))
     (folder / 'train.pid').write_text(f'{child.pid}\n')
     launch = 'train.resume.json' if resume else 'train.launch.json'
-    save(folder / launch, dict(config=str(recipe), command=cmd, commit=commit, resume_plan=resume,
-         pid=child.pid, start_utc=now(), sha256=sha(recipe), resume=bool(resume), epochs=cfg['training']['epochs'],
+    save(folder / launch, dict(config=str(recipe), command=cmd, commit=commit, resume_plan=origin,
+         pid=child.pid, start_utc=now(), sha256=sha(recipe), resume=bool(origin), epochs=cfg['training']['epochs'],
          precision=cfg['trainer'].get('precision', '32-true'),
          token_budget=cfg['data']['max_token_limit'], mel_cache=cfg['data']['phone69_mel_cache']))
     state('training', active=str(recipe), pid=child.pid)
     if child.wait() != 0:
         raise RuntimeError(f'Training exited with {child.returncode}, see {folder}/train.log')
-    return finished(recipe, cfg, resume)
+    return finished(recipe, cfg, origin)
 
 
 def check_first_run(recipe, cfg, pid, resume=None):

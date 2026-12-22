@@ -29,6 +29,15 @@ class EpochValidationStop(Callback):
         for key in self.state_dict():
             setattr(self, key, state_dict[key])
 
+    def restart_from_best(self, path: str, score: float):
+        """Start a new patience window after a completed historical training phase."""
+        if not math.isfinite(score):
+            raise ValueError("Expected a finite historical validation loss")
+        self.reference = score
+        self.previous_best = dict(path=path, score=score)
+        self.epoch_best = self.last_epoch_best = self.stopped_epoch = None
+        self.wait_epochs = 0
+
     def on_load_checkpoint(self, trainer, pl_module, checkpoint):
         # The first phase may have no early stopper. Carry its raw validation
         # winner forward even when Lightning changes the checkpoint directory.

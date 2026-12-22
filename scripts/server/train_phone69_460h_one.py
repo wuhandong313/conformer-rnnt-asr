@@ -5,6 +5,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -24,6 +25,26 @@ from conformer_rnnt.lightning_module import LibriSpeechRNNTModule
 from conformer_rnnt.epoch_stopping import EpochValidationStop
 from conformer_rnnt.checkpoint_utils import initialize_phone69_weights, select_phone69_resume_checkpoint
 from scripts.server.phone69_epoch_checkpoint import Phone69EpochCheckpoint
+from scripts.server.phone69_placement_supplement import sha
+
+
+def start_history_phase(paths, checkpoint, metadata, stopper):
+    """Apply the new stopping rule exactly once, after Lightning restores callbacks."""
+    history = paths.get('history')
+    if not history or checkpoint != str(Path(paths['from_checkpoint']).resolve(strict=True)):
+        return False  # A later restart within this phase must keep its own patience.
+    if (stopper is None or metadata != history['metadata'] or not metadata['resume_at_epoch_boundary']
+            or sha(checkpoint) != history['sha256']):
+        raise RuntimeError('Historical checkpoint or stopping policy mismatch')
+    source = Path(history['best_checkpoint'])
+    best = Path(paths['exp_dir']) / 'checkpoints' / ('history-' + source.name)
+    if not best.exists():
+        with source.open('rb') as src, best.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+    if sha(best) != history['best_sha256']:
+        raise RuntimeError('Historical validation winner changed')
+    stopper.restart_from_best(str(best), history['best_validation_loss'])
+    return True
 
 
 def main(config_path):
@@ -103,6 +124,10 @@ def main(config_path):
         temporary.replace(state_path)
 
     class ProgressState(Callback):
+        def on_train_start(self, trainer, pl_module):
+            if start_history_phase(paths, checkpoint_path, resume_info, stopper):
+                save_status(history=paths['history'])
+
         def on_train_epoch_start(self, trainer, pl_module):
             self.epoch_start = time.monotonic()
             self.frames = self.utterances = 0
