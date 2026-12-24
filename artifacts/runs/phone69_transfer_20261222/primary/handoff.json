@@ -1,0 +1,44 @@
+{
+  "transferred_at": "2026-12-22T10:59:32.225880+00:00",
+  "commit": "92cbf68153dd0b27f717eb5c8c4c68d77e5f3c94",
+  "source": "/test21/conformer-rnnt-asr/output/phone69_460h_main_sweep_20261222/queue_state.json",
+  "edit_lock": "/tmp/phone69_460h_queue_edit.lock",
+  "destination": "4.10",
+  "destination_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222",
+  "before_sha256": "d2433f78002b5fdbf5f797aefb15a7a930948b079f920d39ca1fd30e4c46258f",
+  "after_sha256": "af9358055c7615521aecb87c6640a2cbe0e3337d6bc08e202b180dd7f21d2e18",
+  "transferred": [
+    "configs/server_phone69_460h_depth_stride4_d128_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d128_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l06_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l06_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l10_b8300_s42_e80.yaml"
+  ],
+  "skipped": {},
+  "digests": {
+    "configs/server_phone69_460h_depth_stride4_d128_l08_b8300_s42_e80.yaml": "12e115672f0a8e07e1ac98b576738400b77e4be881e00cc8d9d774f3532c96ff",
+    "configs/server_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80.yaml": "1f3c4b409119daddd388cb2772185bf54ff22fec3d13628a5dc332c68ae27266",
+    "configs/server_phone69_460h_depth_stride4_d128_l12_b8300_s42_e80.yaml": "a43510a0bc1299c6370e15c505136a79ae6c2f623aff0f5eb857a200448d2265",
+    "configs/server_phone69_460h_depth_gate7_d256_l06_b8300_s42_e80.yaml": "987f59a3b1905082a75b3df1db687f06ecfd034d7f472ce9eafa709f56876abe",
+    "configs/server_phone69_460h_depth_stride4_d256_l06_b8300_s42_e80.yaml": "480c329e63a8dbf99101e53b5f8c24ccf9b1e91c5314a26b23107e386121ac49",
+    "configs/server_phone69_460h_depth_gate7_d256_l08_b8300_s42_e80.yaml": "aeab01a82577e446cf51e6cce145a4de0125c80f00d28cf54b541dcf36236a8b",
+    "configs/server_phone69_460h_depth_stride4_d256_l08_b8300_s42_e80.yaml": "21edcb0f80bc8ada34cafe5473dbac924cc90ff3ee996b39ffa9a8e074bf962a",
+    "configs/server_phone69_460h_depth_gate7_d256_l10_b8300_s42_e80.yaml": "af51872bc33a4929b6faaccf1defba080866428bca0e75d62ca2d1f05b315afe"
+  },
+  "remaining": [
+    "configs/server_phone69_460h_depth_gate7_d256_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d128_l10_b8300_s42_e80_resume_e65.yaml",
+    "configs/server_phone69_460h_depth_stride4_d128_l10_b8300_s42_e80_resume_e50.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l10_b8300_s42_e80_resume_e50.yaml"
+  ],
+  "active": "configs/server_phone69_460h_depth_gate7_d128_l08_b8300_s42_e80.yaml",
+  "pid": 79156,
+  "mode": "fresh",
+  "max_epochs_total": 80,
+  "patience_epochs": 12,
+  "min_delta": 0.03
+}

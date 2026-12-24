@@ -1,0 +1,62 @@
+{
+  "status": "training",
+  "updated_at": "2026-12-22T10:46:42.060684+00:00",
+  "controller_pid": 81911,
+  "commit": "92cbf68153dd0b27f717eb5c8c4c68d77e5f3c94",
+  "queued": [
+    "configs/server_phone69_460h_depth_stride4_d128_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d128_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l06_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l06_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l08_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l10_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d256_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l12_b8300_s42_e80.yaml",
+    "configs/server_phone69_460h_depth_gate7_d128_l10_b8300_s42_e80_resume_e65.yaml",
+    "configs/server_phone69_460h_depth_stride4_d128_l10_b8300_s42_e80_resume_e50.yaml",
+    "configs/server_phone69_460h_depth_stride4_d256_l10_b8300_s42_e80_resume_e50.yaml"
+  ],
+  "completed": [
+    {
+      "config": "configs/server_phone69_460h_depth_gate7_d128_l06_s42_e80.yaml",
+      "epoch": 80,
+      "global_step": 202480,
+      "best_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_depth_gate7_d128_l06_s42_e80/checkpoints/val-none-epoch=76-step=194756.ckpt",
+      "best_validation_loss": 10.081809997558594,
+      "stopped_early": false,
+      "epoch_boundary_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_depth_gate7_d128_l06_s42_e80/checkpoints/epoch-boundary-epoch=80-step=202480-ab2bf183a1eb.ckpt",
+      "code_commit": "271b12ee2dbaca7e95d3444cef78aa1ff446d83f"
+    },
+    {
+      "config": "configs/server_phone69_460h_depth_stride4_d128_l06_s42_e80.yaml",
+      "epoch": 48,
+      "global_step": 121488,
+      "best_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_depth_stride4_d128_l06_s42_e80/checkpoints/val-none-epoch=35-step=90585.ckpt",
+      "best_validation_loss": 12.267515182495117,
+      "stopped_early": true,
+      "epoch_boundary_checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_depth_stride4_d128_l06_s42_e80/checkpoints/epoch-boundary-epoch=48-step=121488-50a580e0225c.ckpt",
+      "code_commit": "871f05e7f4c692b37fb0028e241c4f92b9f9bce5"
+    }
+  ],
+  "edit_lock": "/tmp/phone69_460h_queue_edit.lock",
+  "resume_plan": {
+    "config": "configs/server_phone69_460h_depth_gate7_d128_l08_b8300_s42_e80.yaml",
+    "source_config": "configs/server_phone69_460h_depth_gate7_d128_l08_s42_e80.yaml",
+    "repo": "/test21/conformer-rnnt-asr",
+    "commit": "e5d32d36ec2d421bf3acb5d9430e9b714dd0cd5b",
+    "source_commit": "bd556a52caff15250831798687a9ad91c0859f4b",
+    "pid": 75804,
+    "checkpoint": "/test21/conformer-rnnt-asr/exp_phone69_460h_depth_gate7_d128_l08_s42_e80/checkpoints/epoch-boundary-epoch=02-step=5062-010dec8ce698.ckpt",
+    "metadata": {
+      "previous_max_token_limit": 6500,
+      "resume_global_step": 5062,
+      "resume_completed_epochs": 2,
+      "resume_at_epoch_boundary": true
+    },
+    "sha256": "eebefddd4eaa04d3a7d5cec58fea18cf20899f7ad58b65d98420fadc324fc464"
+  },
+  "active": "configs/server_phone69_460h_depth_gate7_d128_l08_b8300_s42_e80.yaml",
+  "pid": 79156
+}

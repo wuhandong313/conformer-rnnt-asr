@@ -1,5 +1,18 @@
 # 原仓库分支与三端同步
 
+## 2026-12-24 · Phone69 460h 实验同步
+
+主服务器和 4.10 的 Phone69 交接实验使用 `main`。见[8 组实验的配置、队列及权重索引](../artifacts/runs/phone69_transfer_20261222/README.md)。记录提交只增加归档和说明，训练版本以各次启动时的完整提交 ID 为准。
+
+| 用途 | 分支或版本 | 位置 |
+| --- | --- | --- |
+| 代码和实验记录 | `main` | 本地开发工作树、Gitee、GitHub 镜像和家中电脑 |
+| 主服务器队列 | `main` | `/test21/conformer-rnnt-asr` |
+| 4.10 交接实验 | `main`，训练版本 `92cbf68153dd0b27f717eb5c8c4c68d77e5f3c94` | `/home/researcher/conformer-rnnt-asr-phone69-92cbf68` |
+| 4.10 独立 TadaStride 实验 | 训练版本 `271b12ee2dbaca7e95d3444cef78aa1ff446d83f` | [算量、PER 和历史训练目录](../artifacts/runs/phone69_transfer_20261222/TADA_PER.md) |
+
+开发时先检查 `git worktree list`，在已有的 `main` 工作树提交。实验分支保留各自的历史，已合入的配置见下表。同步同名分支时只做快进。服务器无法直接访问远端时，使用按已知基线生成的增量 Git bundle，先核对摘要并执行 `git bundle verify`，再通过 `git fetch` 和 `git merge --ff-only` 更新。同步后核对分支、完整提交 ID、文件树和工作区状态。保留训练使用的原始日志、模型和实时队列，避免把动态输出作为部署输入。
+
 ## 2026-12-15 · Phone69 主线
 
 在 `main` 上选择 [configs](../configs/) 中对应的 YAML 即可复用以下实验。原实验分支保留训练时的实现，复现特定历史结果时以该次运行记录中的提交和配置为准。

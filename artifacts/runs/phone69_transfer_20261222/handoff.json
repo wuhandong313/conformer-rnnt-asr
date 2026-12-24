@@ -1,0 +1,1146 @@
+{
+  "commit": "92cbf68153dd0b27f717eb5c8c4c68d77e5f3c94",
+  "source_dir": "/test21/conformer-rnnt-asr",
+  "queue_file": "/test21/conformer-rnnt-asr/output/phone69_460h_main_sweep_20261222/queue_state.json",
+  "edit_lock": "/tmp/phone69_460h_queue_edit.lock",
+  "primary_record": "/test21/conformer-rnnt-asr/output/phone69_460h_main_sweep_20261222/transfer_4_10_20261222/handoff.json",
+  "before": "d2433f78002b5fdbf5f797aefb15a7a930948b079f920d39ca1fd30e4c46258f",
+  "after": "af9358055c7615521aecb87c6640a2cbe0e3337d6bc08e202b180dd7f21d2e18",
+  "all_deployment_files": 62,
+  "source_files_sha256": "de361a86743e1954512f8e8e65c29dc9a74679e89ee73552fe0c78753d41ef31",
+  "tokenizer_sha256": "f5fdd23989a9be25ee2d6b86009bd88f7f0891013bd5f78e45d51958a275f597",
+  "vocab_sha256": "381f0fa6dd78e828ccf68c0f4b5d3988aabb3976753d4ae62ffea7f0359876e6",
+  "global_stats_sha256": "022a496264bafdba8ecb65f72d71a579c76f6f8c56e41866a600272fc3b1c457",
+  "sorted_audio_id_samples_sha256": "f8db291b5090fa7d744dd4febcfc658431132934a1575fa33bbede9d39d603c7",
+  "all_133_mel_shards_sha256": "ab7c7b275aeb13f07c6ba6f24120d279efd7dbbb5ef3ae7f49cd328706e85dfa",
+  "gpu_jobs": {
+    "4": [
+      1,
+      4,
+      7
+    ],
+    "5": [
+      2,
+      5
+    ],
+    "6": [
+      6
+    ],
+    "7": [
+      3,
+      8
+    ]
+  },
+  "destination_root": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222",
+  "destination_gpu6_after": "tada128_gpu6",
+  "jobs": {
+    "1": {
+      "gpu": 4,
+      "order": 1,
+      "source": "configs/server_phone69_460h_depth_stride4_d128_l08_b8300_s42_e80.yaml",
+      "source_sha256": "12e115672f0a8e07e1ac98b576738400b77e4be881e00cc8d9d774f3532c96ff",
+      "expected_runtime_sha256": "4d735ac1fe426edf58615b7fffe56bf39b1c34224f488d197121e4eedfb07f46",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_stride4_d128_l08_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "position_encoding": "none",
+          "sequence_mode": "offline",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 32,
+          "time_reduction_stride": 4,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "num_layers_block1": 2,
+          "num_layers_block2": 6,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "compression": {
+            "filter": "none"
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          }
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/stride4_d128_l08.yaml.log",
+      "session": "ph69_xfer_g4"
+    },
+    "2": {
+      "gpu": 5,
+      "order": 1,
+      "source": "configs/server_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80.yaml",
+      "source_sha256": "1f3c4b409119daddd388cb2772185bf54ff22fec3d13628a5dc332c68ae27266",
+      "expected_runtime_sha256": "d3395638cd378acffa8386dad3d715a8320db46535a0aa48157aefc1ad7df85c",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "sequence_mode": "offline",
+          "position_encoding": "none",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 128,
+          "time_reduction_stride": 1,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "segment_attention": {
+            "method": "extrema"
+          },
+          "compression": {
+            "execution_backend": "batched",
+            "stages": [
+              {
+                "after_layer": 1,
+                "detector": {
+                  "type": "cosine_diff"
+                },
+                "mixer": {
+                  "type": "coverage_gate",
+                  "candidate_fraction": 0.75,
+                  "dual_head": {
+                    "hidden_dim": 64,
+                    "weight_head_dim": 32,
+                    "score_head_dim": 16
+                  }
+                },
+                "window_size": 7,
+                "weight_predictor_mode": "frames_and_distances"
+              }
+            ]
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          },
+          "num_layers": 12
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/gate7_d128_l12.yaml.log",
+      "session": "ph69_xfer_g5"
+    },
+    "3": {
+      "gpu": 7,
+      "order": 1,
+      "source": "configs/server_phone69_460h_depth_stride4_d128_l12_b8300_s42_e80.yaml",
+      "source_sha256": "a43510a0bc1299c6370e15c505136a79ae6c2f623aff0f5eb857a200448d2265",
+      "expected_runtime_sha256": "61a8939d547f278f7dd8e7bd1c7c9f33633b1d75a0b1c558de211d01d53b446d",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_stride4_d128_l12_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "position_encoding": "none",
+          "sequence_mode": "offline",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 32,
+          "time_reduction_stride": 4,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "num_layers_block1": 2,
+          "num_layers_block2": 10,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "compression": {
+            "filter": "none"
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          }
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/stride4_d128_l12.yaml.log",
+      "session": "ph69_xfer_g7"
+    },
+    "4": {
+      "gpu": 4,
+      "order": 2,
+      "source": "configs/server_phone69_460h_depth_gate7_d256_l06_b8300_s42_e80.yaml",
+      "source_sha256": "987f59a3b1905082a75b3df1db687f06ecfd034d7f472ce9eafa709f56876abe",
+      "expected_runtime_sha256": "78918fd6e6cdae46469b5d11622cc3c8d01ea46ffce313d3950fad2edac83502",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_gate7_d256_l06_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "sequence_mode": "offline",
+          "position_encoding": "none",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 256,
+          "time_reduction_stride": 1,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "segment_attention": {
+            "method": "extrema"
+          },
+          "compression": {
+            "execution_backend": "batched",
+            "stages": [
+              {
+                "after_layer": 1,
+                "detector": {
+                  "type": "cosine_diff"
+                },
+                "mixer": {
+                  "type": "coverage_gate",
+                  "candidate_fraction": 0.75,
+                  "dual_head": {
+                    "hidden_dim": 64,
+                    "weight_head_dim": 32,
+                    "score_head_dim": 16
+                  }
+                },
+                "window_size": 7,
+                "weight_predictor_mode": "frames_and_distances"
+              }
+            ]
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          },
+          "num_layers": 6
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/gate7_d256_l06.yaml.log",
+      "session": "ph69_xfer_g4"
+    },
+    "5": {
+      "gpu": 5,
+      "order": 2,
+      "source": "configs/server_phone69_460h_depth_stride4_d256_l06_b8300_s42_e80.yaml",
+      "source_sha256": "480c329e63a8dbf99101e53b5f8c24ccf9b1e91c5314a26b23107e386121ac49",
+      "expected_runtime_sha256": "53419968f1bcf5b0369f6f4bffe7004642cee52c74c3ef0e62d3aebf7f347696",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_stride4_d256_l06_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "position_encoding": "none",
+          "sequence_mode": "offline",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 64,
+          "time_reduction_stride": 4,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "num_layers_block1": 2,
+          "num_layers_block2": 4,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "compression": {
+            "filter": "none"
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          }
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/stride4_d256_l06.yaml.log",
+      "session": "ph69_xfer_g5"
+    },
+    "6": {
+      "gpu": 6,
+      "order": 1,
+      "source": "configs/server_phone69_460h_depth_gate7_d256_l08_b8300_s42_e80.yaml",
+      "source_sha256": "aeab01a82577e446cf51e6cce145a4de0125c80f00d28cf54b541dcf36236a8b",
+      "expected_runtime_sha256": "ddf03a20ae31474749612cd474c0d38ffd6caf9773a3eaf97614910945898726",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_gate7_d256_l08_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "sequence_mode": "offline",
+          "position_encoding": "none",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 256,
+          "time_reduction_stride": 1,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "segment_attention": {
+            "method": "extrema"
+          },
+          "compression": {
+            "execution_backend": "batched",
+            "stages": [
+              {
+                "after_layer": 1,
+                "detector": {
+                  "type": "cosine_diff"
+                },
+                "mixer": {
+                  "type": "coverage_gate",
+                  "candidate_fraction": 0.75,
+                  "dual_head": {
+                    "hidden_dim": 64,
+                    "weight_head_dim": 32,
+                    "score_head_dim": 16
+                  }
+                },
+                "window_size": 7,
+                "weight_predictor_mode": "frames_and_distances"
+              }
+            ]
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          },
+          "num_layers": 8
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/gate7_d256_l08.yaml.log",
+      "session": "ph69_xfer_g6"
+    },
+    "7": {
+      "gpu": 4,
+      "order": 3,
+      "source": "configs/server_phone69_460h_depth_stride4_d256_l08_b8300_s42_e80.yaml",
+      "source_sha256": "21edcb0f80bc8ada34cafe5473dbac924cc90ff3ee996b39ffa9a8e074bf962a",
+      "expected_runtime_sha256": "8363071f37b25687da58aeb23f7930ba8e3d1a78000b457a92cf2dea6bdbfd77",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_stride4_d256_l08_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "position_encoding": "none",
+          "sequence_mode": "offline",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 64,
+          "time_reduction_stride": 4,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "num_layers_block1": 2,
+          "num_layers_block2": 6,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "compression": {
+            "filter": "none"
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          }
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/stride4_d256_l08.yaml.log",
+      "session": "ph69_xfer_g4"
+    },
+    "8": {
+      "gpu": 7,
+      "order": 2,
+      "source": "configs/server_phone69_460h_depth_gate7_d256_l10_b8300_s42_e80.yaml",
+      "source_sha256": "af51872bc33a4929b6faaccf1defba080866428bca0e75d62ca2d1f05b315afe",
+      "expected_runtime_sha256": "b3e347ef514b1775dcc96aa31387b9cd01d1b302b27da12b263f1c547db7aa1d",
+      "effective_config": {
+        "paths": {
+          "dataset_path": "/home/researcher/datasets/librispeech",
+          "global_stats_path": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json",
+          "exp_dir": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/exp_phone69_460h_depth_gate7_d256_l10_b8300_s42_e80",
+          "from_checkpoint": null
+        },
+        "tokenizer": {
+          "type": "phone69",
+          "vocab_path": "configs/phone69_vocab.json"
+        },
+        "model": {
+          "decoder": "rnnt",
+          "sequence_mode": "offline",
+          "position_encoding": "none",
+          "input_dim": 80,
+          "encoding_dim": 256,
+          "num_symbols": 69,
+          "time_reduction_input_dim": 256,
+          "time_reduction_stride": 1,
+          "num_heads": 8,
+          "ffn_dim": 512,
+          "depthwise_conv_kernel_size": 31,
+          "dropout": 0.1,
+          "segment_attention": {
+            "method": "extrema"
+          },
+          "compression": {
+            "execution_backend": "batched",
+            "stages": [
+              {
+                "after_layer": 1,
+                "detector": {
+                  "type": "cosine_diff"
+                },
+                "mixer": {
+                  "type": "coverage_gate",
+                  "candidate_fraction": 0.75,
+                  "dual_head": {
+                    "hidden_dim": 64,
+                    "weight_head_dim": 32,
+                    "score_head_dim": 16
+                  }
+                },
+                "window_size": 7,
+                "weight_predictor_mode": "frames_and_distances"
+              }
+            ]
+          },
+          "predictor": {
+            "symbol_embedding_dim": 128,
+            "num_lstm_layers": 2,
+            "lstm_hidden_dim": 128,
+            "lstm_layer_norm": true,
+            "lstm_layer_norm_epsilon": 0.001,
+            "lstm_dropout": 0.3
+          },
+          "joiner": {
+            "activation": "relu"
+          },
+          "num_layers": 10
+        },
+        "training": {
+          "learning_rate": 0.0005,
+          "adam_betas": [
+            0.9,
+            0.999
+          ],
+          "adam_eps": 1e-08,
+          "warmup_steps": 10000,
+          "rnnt_loss_reduction": "sum",
+          "rnnt_loss_clamp": 1.0,
+          "rnnt_loss_chunk": "batch",
+          "gradient_clip_val": 10.0,
+          "epochs": 80,
+          "min_epochs": 40,
+          "early_stopping": {
+            "monitor": "Losses/val_loss",
+            "patience_epochs": 12,
+            "min_delta": 0.03
+          }
+        },
+        "data": {
+          "sample_rate": 16000,
+          "n_fft": 400,
+          "n_mels": 80,
+          "hop_length": 160,
+          "spec_augment": {
+            "freq_mask_param": 27,
+            "time_mask_param": 100,
+            "time_mask_prob": 0.2
+          },
+          "transcript_suffix": "-ph",
+          "strip_spaces": false,
+          "max_token_limit": 8300,
+          "phone69_batching": {
+            "validation_token_limit": 6500
+          },
+          "rnnt_numel_limit": 1900000000,
+          "rnnt_frames_per_char": 3.5,
+          "phone69_mel_cache": {
+            "root": "/home/researcher/.cache/phone69-depth-271b12e/mel",
+            "manifest_dir": "/home/researcher/.cache/phone69-depth-271b12e/index"
+          },
+          "num_workers": 20,
+          "prefetch_factor": 2,
+          "train_subset": [
+            "train-clean-100",
+            "train-clean-360"
+          ],
+          "val_subset": "dev-clean",
+          "test_subset": "test-clean"
+        },
+        "trainer": {
+          "accelerator": "cuda",
+          "precision": "32-true",
+          "strategy": "auto",
+          "devices": 1,
+          "num_nodes": 1,
+          "log_every_n_steps": 10,
+          "val_check_interval": 200,
+          "num_sanity_val_steps": 0,
+          "fast_dev_run": false,
+          "matmul_precision": "high",
+          "accumulate_grad_batches": 1,
+          "checkpoint": {
+            "save_top_k": 2,
+            "save_weights_only": true,
+            "save_last": true,
+            "save_on_validation_end": true,
+            "val_checkpoint_interval": 200,
+            "train_checkpoint_interval": 500
+          }
+        },
+        "decoding": {
+          "beam_width": 20
+        },
+        "debug": false,
+        "seed": 42
+      },
+      "snapshot": "/home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_transfer_20261222/configs/gate7_d256_l10.yaml.log",
+      "session": "ph69_xfer_g7"
+    }
+  }
+}
