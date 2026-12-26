@@ -266,6 +266,7 @@ class CustomDataset(torch.utils.data.Dataset):
         encoder_stride: Offline time reduction factor for indexed English data.
         max_padded_frames: Optional CTC batch cap on padded Mel frame count.
         phone69_batching: Optional Phone69 training limits using exact cached Mel frame counts.
+        min_shard_batch: Minimum validation utterances needed to feed every DDP rank.
     """
 
     def __init__(
@@ -281,6 +282,7 @@ class CustomDataset(torch.utils.data.Dataset):
         encoder_stride: int = 4,
         max_padded_frames: Optional[int] = None,
         phone69_batching: Optional[dict] = None,
+        min_shard_batch: int = 1,
     ):
         super().__init__()
         self.base_dataset = base_dataset
@@ -326,6 +328,7 @@ class CustomDataset(torch.utils.data.Dataset):
             self.batches = self._apply_numel_guard(
                 idx_target_lengths, fileid_to_transcript, sp_model,
                 rnnt_vocab, strip_spaces, frames_per_char, numel_limit,
+                min_shard_batch=min_shard_batch,
             )
 
     def _indexed_ctc_batches(self, frame_limit: int, token_limit: int):
@@ -372,7 +375,7 @@ class CustomDataset(torch.utils.data.Dataset):
 
     def _apply_numel_guard(
         self, idx_target_lengths, fileid_to_transcript, sp_model,
-        rnnt_vocab, strip_spaces, frames_per_char, numel_limit,
+        rnnt_vocab, strip_spaces, frames_per_char, numel_limit, *, min_shard_batch=1,
     ):
         """Limit joint tensor sizes using indexed lengths or legacy character estimates."""
         frame_lengths = []
@@ -390,10 +393,9 @@ class CustomDataset(torch.utils.data.Dataset):
                 token_lengths.append(len(encode_transcript(sp_model, text, strip_spaces)))
 
         kept, dropped = [], []
-        worst = 0.0
+        estimates = []
 
         def flush(cur, cur_t, cur_u):
-            nonlocal worst
             if not cur:
                 return
             if len(cur) == 1 and cur_t * cur_u * rnnt_vocab >= numel_limit:
@@ -402,10 +404,11 @@ class CustomDataset(torch.utils.data.Dataset):
                     raise ValueError(f"{fid}: a single word transcript exceeds the RNN-T batch budget")
                 dropped.append((fid, int(cur_t), cur_u - 1))
                 return
-            worst = max(worst, len(cur) * cur_t * cur_u * rnnt_vocab)
+            estimates.append(len(cur) * cur_t * cur_u * rnnt_vocab)
             kept.append(cur)
 
         for batch in self.batches:
+            start = len(kept)
             cur, cur_t, cur_u = [], 0.0, 0
             for i in batch:
                 t = frame_lengths[i]
@@ -418,6 +421,21 @@ class CustomDataset(torch.utils.data.Dataset):
                     cur, cur_t, cur_u = [], 0.0, 0
                 cur.append(i)
                 cur_t, cur_u = max(cur_t, t), max(cur_u, u)
+            # A guarded split can leave fewer validation utterances than ranks.
+            # Borrow from the previous piece of this same token-bounded batch.
+            # Never pad or discard examples, or relax the joint tensor limit.
+            if len(kept) > start and 0 < len(cur) < min_shard_batch:
+                need = min_shard_batch - len(cur)
+                if len(kept[-1]) - need >= min_shard_batch:
+                    tail = kept[-1][-need:] + cur
+                    tail_t = max(frame_lengths[i] for i in tail)
+                    tail_u = max(token_lengths[i] + 1 for i in tail)
+                    if len(tail) * tail_t * tail_u * rnnt_vocab < numel_limit:
+                        del kept[-1][-need:]
+                        prefix = kept[-1]
+                        estimates[-1] = (len(prefix) * max(frame_lengths[i] for i in prefix)
+                                         * max(token_lengths[i] + 1 for i in prefix) * rnnt_vocab)
+                        cur, cur_t, cur_u = tail, tail_t, tail_u
             flush(cur, cur_t, cur_u)
 
         msg = (
@@ -427,7 +445,7 @@ class CustomDataset(torch.utils.data.Dataset):
         )
         if dropped:
             msg += f", dropped {len(dropped)} oversized sentence(s): {dropped}"
-        msg += f", worst batch est. {worst:.3g} elements"
+        msg += f", worst batch est. {max(estimates, default=0.0):.3g} elements"
         print(msg)
         return kept
 
@@ -1377,6 +1395,7 @@ class LibriSpeechRNNTModule(LightningModule):
                 CustomDataset(
                     self._dataset(subset),
                     max_token_limit=validation_limit,
+                    min_shard_batch=self.trainer.world_size if self.global_batch_seed is not None else 1,
                     sp_model=self.sp_model,
                     rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
                     max_padded_frames=self.max_padded_frames,

@@ -11,11 +11,41 @@ import torch
 import yaml
 
 from conformer_rnnt.compression.coverage_gate import gate_objective
-from conformer_rnnt.lightning_module import split_phone69_batches
+from conformer_rnnt.lightning_module import CustomDataset, split_phone69_batches
+from phone69_tokenizer import FixedPhone69Tokenizer
 from scripts.server import phone69_ddp_queue as queue
 
 
 class GlobalBatchTests(unittest.TestCase):
+    def test_validation_guard_keeps_every_utterance_once_on_four_ranks(self):
+        # Each original 21-utterance batch hits the joint guard after 20.
+        labels = {str(i): 'HH AH0 L' for i in range(42)}
+        source = SimpleNamespace(_walker=list(labels), phone_transcripts=labels, word_index=None, _url='dev-clean')
+        unit = len('HH AH0 L') * 3.5 * 4 * 70
+
+        def pack(ranks=1, limit=21 * unit):
+            return CustomDataset(source, 63, FixedPhone69Tokenizer(), rnnt_vocab=70,
+                                 strip_spaces=False, frames_per_char=3.5, numel_limit=limit,
+                                 min_shard_batch=ranks)
+
+        self.assertEqual(list(map(len, pack().batches)), [20, 1, 20, 1])
+        balanced = pack(4).batches
+        self.assertEqual(list(map(len, balanced)), [17, 4, 17, 4])
+        self.assertEqual([i for group in balanced for i in group], list(range(42)))
+        parts = []
+        for rank in range(4):
+            ds = torch.utils.data.ConcatDataset([pack(4)])
+            sampler = split_phone69_batches(ds, rank, 4, 42, shuffle=False)
+            self.assertEqual(list(sampler), list(range(4)))
+            self.assertTrue(all(ds.datasets[0].batches))
+            parts.append(ds.datasets[0].batches)
+        for b, expected in enumerate(balanced):
+            self.assertEqual(sorted(i for part in parts for i in part[b]), expected)
+        # An infeasible guard must still fail instead of silently violating it.
+        ds = torch.utils.data.ConcatDataset([pack(4, 4 * unit)])
+        with self.assertRaisesRegex(ValueError, 'too small'):
+            split_phone69_batches(ds, 0, 4, 42, shuffle=False)
+
     def test_same_batch_order_no_repeat_or_drop(self):
         batches = [list(range(i, i + n)) for i, n in [(0, 9), (9, 11), (20, 7), (27, 4)]]
         parts = []
