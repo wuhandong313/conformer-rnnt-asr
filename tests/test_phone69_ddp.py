@@ -66,6 +66,41 @@ class GlobalBatchTests(unittest.TestCase):
                                           queue.OUT.name / recipe.stem.replace('server_', 'exp_', 1))
             self.assertEqual(cfg, ref)
 
+    def test_wide_gate_uses_only_the_requested_model_and_global_batch(self):
+        snapshot = Path('artifacts/runs/phone69_transfer_20261222/configs/gate7_d256_l08.yaml.log')
+        ref = yaml.safe_load(snapshot.read_text())
+        ref['model']['ffn_dim'] = 1024
+        heads = ref['model']['compression']['stages'][0]['mixer']['dual_head']
+        self.assertEqual(heads, dict(hidden_dim=64, weight_head_dim=32, score_head_dim=16))
+        for key in heads:
+            heads[key] *= 2
+        # The original L8 run completed after an OOM retry at 6500 phones.
+        ref['data'].update(max_token_limit=6500, num_workers=4)
+        ref['trainer'].update(devices=4, strategy='ddp', sync_batchnorm=True, split_phone69_batches=True)
+        ref['paths']['exp_dir'] = str(Path(ref['paths']['exp_dir']).parents[1] /
+                                      queue.WIDE_OUT.name / queue.WIDE_GATE.stem.replace('server_', 'exp_', 1))
+        self.assertEqual(yaml.safe_load(queue.WIDE_GATE.read_text()), ref)
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / 'wide'
+            recipe = Path(root) / queue.WIDE_GATE.name
+            ref['paths']['exp_dir'] = str(out / recipe.stem.replace('server_', 'exp_', 1))
+            recipe.write_text(yaml.safe_dump(ref))
+            with (patch.object(queue, 'WIDE_OUT', out), patch.object(queue, 'WIDE_GATE', recipe),
+                  patch.object(queue, 'LOCKS', Path(root)), patch.object(queue, 'head', return_value='abc'),
+                  patch.object(queue, 'gpu_query', side_effect=lambda g, q: f'GPU-{g}' if q == 'gpu=uuid' else ''),
+                  patch.object(queue.subprocess, 'check_output', return_value=b''),
+                  patch.object(queue, 'launch', return_value={'config': str(recipe)}) as launch):
+                queue.main('abc', wide_gate=True)
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[:2], (recipe, ref))
+                self.assertEqual(launch.call_args.args[4], ['GPU-4', 'GPU-5', 'GPU-6', 'GPU-7'])
+                state = json.loads((out / 'queue_state.json').read_text())
+                self.assertEqual(state['queued'], [])
+                self.assertEqual(state['completed'], [{'config': str(recipe)}])
+                with self.assertRaises(FileExistsError):
+                    queue.main('abc', wide_gate=True)
+                launch.assert_called_once()
+
     def test_queue_order_and_stop_on_failure(self):
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as root:

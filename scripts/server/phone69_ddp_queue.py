@@ -1,4 +1,5 @@
-"""One 4.10 DDP group, two sequential Phone69 runs. No automatic retries."""
+"""One four-GPU Phone69 group on 4.10. No automatic retries."""
+import argparse
 from contextlib import ExitStack
 import fcntl
 import os
@@ -19,6 +20,8 @@ OUT = ROOT / 'output/phone69_ddp4_20261226'
 LOCKS = ROOT / 'output/phone69_transfer_20261222'
 RECIPES = tuple(Path(f'configs/server_phone69_460h_depth_{name}_b8300_s42_e80_ddp4.yaml')
                 for name in ('stride4_d128_l14', 'gate7_d128_l12'))
+WIDE_OUT = ROOT / 'output/phone69_gate7_wide_ddp4_20261226'
+WIDE_GATE = Path('configs/server_phone69_460h_depth_gate7_d256_l08_ffn1024_h128_b6500_s42_e80_ddp4.yaml')
 TRAIN = 'scripts/server/train_phone69_460h_one.py'
 
 
@@ -32,17 +35,18 @@ def gpu_query(card, query):
         text=True, timeout=20).strip()
 
 
-def plan():
+def plan(out, recipes, token_budget):
     jobs = []
-    for recipe in RECIPES:
+    for recipe in recipes:
         cfg = yaml.safe_load(recipe.read_text())
         folder = Path(cfg['paths']['exp_dir'])
-        if (folder != OUT / recipe.stem.replace('server_', 'exp_', 1) or os.path.lexists(folder)
+        if (folder != out / recipe.stem.replace('server_', 'exp_', 1) or os.path.lexists(folder)
                 or any(cfg['paths'].get(k) for k in ('from_checkpoint', 'initial_weights', 'history'))):
             raise ValueError(f'Expected a fresh, isolated run for {recipe}')
         tr = cfg['trainer']
         if not (tr['devices'] == len(GPUS) and tr['strategy'] == 'ddp' and tr['split_phone69_batches']
-                and tr['precision'] == '32-true' and cfg['data']['max_token_limit'] == 8300):
+                and tr['precision'] == '32-true' and tr['sync_batchnorm']
+                and cfg['data']['max_token_limit'] == token_budget):
             raise ValueError(f'Distributed configuration mismatch: {recipe}')
         jobs.append((recipe, cfg, folder, sha(recipe)))
     return jobs
@@ -75,20 +79,21 @@ def launch(recipe, cfg, folder, digest, devices, commit, state):
     return result
 
 
-def main(expected_commit):
+def main(expected_commit, *, wide_gate=False):
     os.chdir(ROOT)
     if head() != expected_commit or subprocess.check_output(['git', 'status', '--porcelain']):
         raise RuntimeError('Expected a clean checkout at the requested revision')
-    jobs = plan()
+    out, recipes, budget = (WIDE_OUT, (WIDE_GATE,), 6500) if wide_gate else (OUT, RECIPES, 8300)
+    jobs = plan(out, recipes, budget)
     devices = [gpu_query(g, 'gpu=uuid') for g in GPUS]
     if len(set(devices)) != len(GPUS) or not all(d.startswith('GPU-') for d in devices):
         raise RuntimeError('GPU assignment mismatch')
     pending = [str(j[0]) for j in jobs]
     completed = []
-    OUT.mkdir(exist_ok=False)
+    out.mkdir(exist_ok=False)
 
     def state(status, **extra):
-        save(OUT / 'queue_state.json', dict(status=status, updated=now(), controller_pid=os.getpid(),
+        save(out / 'queue_state.json', dict(status=status, updated=now(), controller_pid=os.getpid(),
              commit=expected_commit, gpus=GPUS, devices=devices, queued=pending, completed=completed, **extra))
         print(now(), status, extra, flush=True)
 
@@ -113,4 +118,9 @@ def main(expected_commit):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('commit')
+    parser.add_argument('--wide-gate', action='store_true',
+                        help='Run only the D256 L8 Gate7 experiment with FFN 1024 and a 128-wide gate.')
+    args = parser.parse_args()
+    main(args.commit, wide_gate=args.wide_gate)
