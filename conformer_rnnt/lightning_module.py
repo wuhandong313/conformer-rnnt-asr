@@ -443,6 +443,21 @@ class CustomDataset(torch.utils.data.Dataset):
 # ---------------------------------------------------------------------------
 
 
+def split_phone69_batches(dataset, rank, world_size, seed, *, shuffle):
+    """Shard utterances inside each prepacked batch, keeping one common batch order."""
+    if not 0 <= rank < world_size:
+        raise ValueError("Invalid Phone69 data-parallel rank")
+    for subset in dataset.datasets:
+        if any(len(batch) < world_size for batch in subset.batches):
+            raise ValueError("A Phone69 batch is too small for the number of ranks")
+        subset.batches = [batch[rank::world_size] for batch in subset.batches]
+    # The samples have already been split. All workers must visit the same
+    # batch indices, including an unpadded validation tail. Lightning sets epoch.
+    return torch.utils.data.DistributedSampler(
+        dataset, num_replicas=1, rank=0, shuffle=shuffle, seed=seed,
+    )
+
+
 class LibriSpeechRNNTModule(LightningModule):
     """PyTorch Lightning module for Conformer RNN-T and CTC on LibriSpeech.
 
@@ -596,6 +611,7 @@ class LibriSpeechRNNTModule(LightningModule):
         beam_width: Optional[int] = None,
         freeze_input_and_first_layer: bool = False,
         phone69_batching: Optional[dict] = None,
+        global_batch_seed: Optional[int] = None,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -639,6 +655,9 @@ class LibriSpeechRNNTModule(LightningModule):
                     or any(type(n) is not int or n <= 0 for n in phone69_batching.values())):
                 raise ValueError("Expected a positive validation limit and optionally both duration batching limits")
         self.phone69_batching = phone69_batching
+        if global_batch_seed is not None and (not phone69_mel_cache or rnnt_loss_reduction != "sum"):
+            raise ValueError("Global Phone69 batches require cached Mel and summed RNN-T loss")
+        self.global_batch_seed = global_batch_seed
         self._stats_path = global_stats_path
         self.encoder_stride = time_reduction_stride
         self.is_phone_tokenizer = self.tokenizer.is_phone_tokenizer
@@ -956,6 +975,9 @@ class LibriSpeechRNNTModule(LightningModule):
             beam_width=decoding_cfg.get("beam_width"),
             freeze_input_and_first_layer=training_cfg.get("freeze_input_and_first_layer", False),
             phone69_batching=data_cfg.get("phone69_batching"),
+            global_batch_seed=(config.get("seed", 42)
+                               if config.get("trainer", {}).get("split_phone69_batches")
+                               and data_cfg.get("phone69_mel_cache") else None),
         )
 
     # ------------------------------------------------------------------
@@ -1089,18 +1111,22 @@ class LibriSpeechRNNTModule(LightningModule):
         # from composition alone. Divide by the utterance count and pass
         # batch_size so the epoch aggregate is sum(loss) / sum(utterances).
         bsz = batch.targets.size(0)
+        distributed = self.global_batch_seed is not None and self._trainer is not None and self.trainer.world_size > 1
         self.log(
             f"Losses/{step_type}_loss",
             loss / bsz,
             on_step=True,
             on_epoch=True,
             batch_size=bsz,
+            sync_dist=distributed,
         )
         # Keep validation checkpoint selection on the same RNN-T criterion as WWZip.
         for name, values in auxiliary_losses.items():
             self.log(f"Losses/{step_type}_{name}", values.mean(), batch_size=bsz)
             loss = loss + values.sum()
-        return loss
+        # DDP averages gradients. Restore the summed-loss update of one
+        # global batch, without scaling the displayed per-utterance loss.
+        return loss * self.trainer.world_size if distributed and step_type == "train" else loss
 
     def _gate_loss(self, loss, target_lengths):
         """Keep the selector's policy gradient for either per-utterance loss."""
@@ -1112,7 +1138,8 @@ class LibriSpeechRNNTModule(LightningModule):
                 stage.policy_log_prob = None
         if not policies:
             return loss.sum()
-        return gate_objective(loss, target_lengths, torch.stack(policies).sum(0))
+        return gate_objective(loss, target_lengths, torch.stack(policies).sum(0),
+                              distributed=self.global_batch_seed is not None and torch.distributed.is_initialized())
 
     def _rnnt_loss(self, output, targets, src_lengths, target_lengths):
         """RNNT loss — batched, per-sample, or grouped calls (``rnnt_loss_chunk``).
@@ -1304,6 +1331,12 @@ class LibriSpeechRNNTModule(LightningModule):
             word_manifest_dir=self.word_manifest_dir,
         )
 
+    def _global_batch_sampler(self, dataset, *, shuffle):
+        if self.global_batch_seed is None:
+            return None
+        return split_phone69_batches(dataset, self.trainer.global_rank, self.trainer.world_size,
+                                     self.global_batch_seed, shuffle=shuffle)
+
     def train_dataloader(self):
         # One CustomDataset per subset (batches never mix subsets), then concat
         dataset = torch.utils.data.ConcatDataset(
@@ -1329,7 +1362,8 @@ class LibriSpeechRNNTModule(LightningModule):
             batch_size=None,
             collate_fn=self._train_collate_fn,
             num_workers=self.num_workers,
-            shuffle=True,
+            sampler=self._global_batch_sampler(dataset, shuffle=True),
+            shuffle=self.global_batch_seed is None,
             pin_memory=True,
             prefetch_factor=self.prefetch_factor if self.num_workers > 0 else None,
             persistent_workers=True if self.num_workers > 0 else False,
@@ -1359,6 +1393,7 @@ class LibriSpeechRNNTModule(LightningModule):
             dataset,
             batch_size=None,
             collate_fn=self._valid_collate_fn,
+            sampler=self._global_batch_sampler(dataset, shuffle=False),
             num_workers=self.num_workers,
             pin_memory=True,
             prefetch_factor=self.prefetch_factor if self.num_workers > 0 else None,

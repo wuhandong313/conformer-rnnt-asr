@@ -17,8 +17,13 @@ class Phone69EpochCheckpoint(Callback):
     def _save(self, trainer, pl_module, completed_epoch=False):
         self.directory.mkdir(parents=True, exist_ok=True)
         stem = f'epoch-boundary-step={trainer.global_step}-{uuid.uuid4().hex[:12]}'
+        if trainer.world_size > 1:
+            stem = trainer.strategy.broadcast(stem)
         temporary = self.directory / (stem + '.tmp')
+        # Lightning saves collectively, then only rank zero publishes the file.
         trainer.save_checkpoint(temporary, weights_only=False)
+        if not trainer.is_global_zero:
+            return
         checkpoint = torch.load(temporary, map_location='cpu', weights_only=False)
         if completed_epoch:
             # Lightning invokes on_train_epoch_end immediately before its

@@ -155,14 +155,21 @@ def choose_centers(scores: Tensor, optional: Tensor, draws: Tensor, training: bo
     return chosen, log_prob
 
 
-def gate_objective(nll: Tensor, phones: Tensor, log_prob: Tensor) -> Tensor:
+def gate_objective(nll: Tensor, phones: Tensor, log_prob: Tensor, *, distributed: bool = False) -> Tensor:
     """Add a score-function gradient while reporting the original summed NLL.
 
     Length normalization and a leave-one-out baseline reduce variance. The
     baseline excludes the current sample. A singleton uses a zero baseline.
     """
     cost = nll.detach().reshape(-1) / phones.reshape(-1).clamp_min(1)
-    other = (cost.sum() - cost) / max(1, cost.numel() - 1)
+    if distributed:
+        # The leave-one-out baseline includes utterances on all ranks,
+        # including when the last batch splits into unequal local counts.
+        stats = torch.stack((cost.sum(), cost.new_tensor(cost.numel())))
+        torch.distributed.all_reduce(stats)
+        other = (stats[0] - cost) / (stats[1] - 1).clamp_min(1)
+    else:
+        other = (cost.sum() - cost) / max(1, cost.numel() - 1)
     policy = ((cost - other) * log_prob).sum()
     return nll.sum() + (policy - policy.detach())
 

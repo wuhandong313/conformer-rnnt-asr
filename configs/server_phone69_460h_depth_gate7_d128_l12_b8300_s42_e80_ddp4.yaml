@@ -1,0 +1,117 @@
+# Phone69 depth sweep, 12 Conformer layers. Gate7 after layer one, with extrema segment attention throughout.
+paths:
+  dataset_path: /home/researcher/datasets/librispeech
+  global_stats_path: /home/researcher/conformer-rnnt-asr-phone69-92cbf68/artifacts/evaluations/phone69_460h_stride_sweep_local_cpu_20261111/inputs/global_stats.json
+  exp_dir: /home/researcher/conformer-rnnt-asr-phone69-92cbf68/output/phone69_ddp4_20261226/exp_phone69_460h_depth_gate7_d128_l12_b8300_s42_e80_ddp4
+  from_checkpoint: null
+tokenizer:
+  type: phone69
+  vocab_path: configs/phone69_vocab.json
+model:
+  decoder: rnnt
+  sequence_mode: offline
+  position_encoding: none
+  input_dim: 80
+  encoding_dim: 256
+  num_symbols: 69
+  time_reduction_input_dim: 128
+  time_reduction_stride: 1
+  num_heads: 8
+  ffn_dim: 512
+  depthwise_conv_kernel_size: 31
+  dropout: 0.1
+  segment_attention:
+    method: extrema
+  compression:
+    execution_backend: batched
+    stages:
+    - after_layer: 1
+      detector:
+        type: cosine_diff
+      mixer:
+        type: coverage_gate
+        candidate_fraction: 0.75
+        dual_head:
+          hidden_dim: 64
+          weight_head_dim: 32
+          score_head_dim: 16
+      window_size: 7
+      weight_predictor_mode: frames_and_distances
+  predictor:
+    symbol_embedding_dim: 128
+    num_lstm_layers: 2
+    lstm_hidden_dim: 128
+    lstm_layer_norm: true
+    lstm_layer_norm_epsilon: 0.001
+    lstm_dropout: 0.3
+  joiner:
+    activation: relu
+  num_layers: 12
+training:
+  learning_rate: 0.0005
+  adam_betas:
+  - 0.9
+  - 0.999
+  adam_eps: 1.0e-08
+  warmup_steps: 10000
+  rnnt_loss_reduction: sum
+  rnnt_loss_clamp: 1.0
+  rnnt_loss_chunk: batch
+  gradient_clip_val: 10.0
+  epochs: 80
+  min_epochs: 40
+  early_stopping:
+    monitor: Losses/val_loss
+    patience_epochs: 12
+    min_delta: 0.03
+data:
+  sample_rate: 16000
+  n_fft: 400
+  n_mels: 80
+  hop_length: 160
+  spec_augment:
+    freq_mask_param: 27
+    time_mask_param: 100
+    time_mask_prob: 0.2
+  transcript_suffix: -ph
+  strip_spaces: false
+  max_token_limit: 8300
+  phone69_batching:
+    validation_token_limit: 6500
+  rnnt_numel_limit: 1900000000
+  rnnt_frames_per_char: 3.5
+  phone69_mel_cache:
+    root: /home/researcher/.cache/phone69-depth-271b12e/mel
+    manifest_dir: /home/researcher/.cache/phone69-depth-271b12e/index
+  num_workers: 4
+  prefetch_factor: 2
+  train_subset:
+  - train-clean-100
+  - train-clean-360
+  val_subset: dev-clean
+  test_subset: test-clean
+trainer:
+  accelerator: cuda
+  precision: 32-true
+  strategy: ddp
+  devices: 4
+  split_phone69_batches: true
+  sync_batchnorm: true
+  num_nodes: 1
+  log_every_n_steps: 10
+  val_check_interval: 200
+  num_sanity_val_steps: 0
+  fast_dev_run: false
+  matmul_precision: high
+  accumulate_grad_batches: 1
+  checkpoint:
+    save_top_k: 2
+    save_weights_only: true
+    save_last: true
+    save_on_validation_end: true
+    val_checkpoint_interval: 200
+    train_checkpoint_interval: 500
+decoding:
+  beam_width: 20
+debug: false
+seed: 42

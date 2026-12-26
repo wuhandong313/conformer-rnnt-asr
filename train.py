@@ -126,6 +126,11 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
         devices=trainer_cfg.get("devices", 1),
         accelerator=trainer_cfg.get("accelerator", "cuda"),
         strategy=trainer_cfg.get("strategy", "auto"),
+        use_distributed_sampler=not trainer_cfg.get("split_phone69_batches", False),
+        sync_batchnorm=trainer_cfg.get("sync_batchnorm", False),
+        # A rank-zero-only TQDM hook can trigger a metric all-reduce while
+        # the other ranks are already entering the epoch checkpoint hook.
+        enable_progress_bar=not trainer_cfg.get("split_phone69_batches", False),
         precision=trainer_cfg.get("precision", "32-true"),
         gradient_clip_val=training_cfg.get("gradient_clip_val", 10.0),
         accumulate_grad_batches=trainer_cfg.get("accumulate_grad_batches", 1),

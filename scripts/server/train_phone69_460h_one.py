@@ -52,6 +52,12 @@ def main(config_path):
     with open(config_path, "r") as stream:
         config = yaml.safe_load(stream)
 
+    distributed = config['trainer'].get('split_phone69_batches', False)
+    if distributed:
+        if (config['trainer']['strategy'] != 'ddp' or not config['data'].get('phone69_mel_cache')
+                or int(os.environ.get('WORLD_SIZE', 0)) != config['trainer']['devices']):
+            raise RuntimeError("Use torchrun with the configured world size and cached Phone69 batches")
+    writer = not distributed or int(os.environ['RANK']) == 0
     paths = config.get("paths", {})
     exp_dir = paths["exp_dir"]
     checkpoint_dir = os.path.join(exp_dir, "checkpoints")
@@ -112,10 +118,15 @@ def main(config_path):
         **({"initial_weights": initial} if initial else {}),
         **resume_info,
     }
-    if check_definition:
+    if distributed:
+        state.update(world_size=trainer.num_devices, split_phone69_batches=True,
+                     visible_devices=os.environ.get('CUDA_VISIBLE_DEVICES'))
+    if check_definition or distributed:
         state['offline_native_definition'] = model.offline_native_definition
 
     def save_status(**updates):
+        if not writer:
+            return
         if stopper:
             updates['epoch_stopping'] = stopper.state_dict()
         state.update(updates, updated_at=datetime.now(timezone.utc).isoformat())
@@ -125,6 +136,12 @@ def main(config_path):
 
     class ProgressState(Callback):
         def on_train_start(self, trainer, pl_module):
+            if distributed:
+                print(f'DDP rank={trainer.global_rank}/{trainer.world_size} pid={os.getpid()} '
+                      f'device={pl_module.device} batches={trainer.num_training_batches}', flush=True)
+                # The sampler has its own shared seed. Use independent dropout
+                # and Gate7 sampling streams after initializing identical weights.
+                torch.manual_seed(config['seed'] + trainer.global_rank)
             if start_history_phase(paths, checkpoint_path, resume_info, stopper):
                 save_status(history=paths['history'])
 
@@ -139,6 +156,9 @@ def main(config_path):
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if not hasattr(batch, 'feature_lengths'):
                 return
+            if distributed and trainer.global_step == 1:
+                print(f'DDP rank={trainer.global_rank} step=1 utterances={batch.target_lengths.numel()} '
+                      f'phones={int(batch.target_lengths.sum())}', flush=True)
             encoder = pl_module.model.transcriber
             compression = getattr(encoder, 'compression', None)
             observed = getattr(compression, 'last_lengths', None)
@@ -148,15 +168,23 @@ def main(config_path):
             lengths = observed.get('input') if isinstance(observed, dict) else None
             if isinstance(lengths, list) and 'stages' in observed:
                 self.frames += sum(lengths)
-            if trainer.global_step % 100 == 0 or trainer.is_last_batch:
+            if trainer.global_step % 100 == 0 or trainer.is_last_batch or (distributed and trainer.global_step == 1):
+                utterances, frames = self.utterances, self.frames
+                if distributed:
+                    counts = torch.tensor([utterances, frames], device=pl_module.device)
+                    torch.distributed.all_reduce(counts)
+                    utterances, frames = counts.tolist()
+                    if writer:
+                        print(f'Epoch {trainer.current_epoch + 1} batch {batch_idx + 1}/{trainer.num_training_batches} '
+                              f'step={trainer.global_step} utterances={utterances}', flush=True)
                 elapsed = max(time.monotonic() - self.epoch_start, 1e-6)
                 updates = dict(epoch_elapsed_seconds=round(elapsed, 2),
                                epoch_steps_per_second=round((batch_idx + 1) / elapsed, 3),
-                               epoch_utterances=self.utterances,
-                               epoch_utterances_per_second=round(self.utterances / elapsed, 2))
-                if self.frames:
-                    updates.update(epoch_mel_frames=self.frames,
-                                   epoch_mel_frames_per_second=round(self.frames / elapsed, 1))
+                               epoch_utterances=utterances,
+                               epoch_utterances_per_second=round(utterances / elapsed, 2))
+                if frames:
+                    updates.update(epoch_mel_frames=frames,
+                                   epoch_mel_frames_per_second=round(frames / elapsed, 1))
                 if trainer.is_last_batch:
                     updates['last_epoch_throughput'] = dict(epoch=trainer.current_epoch + 1, **updates)
                 if hasattr(encoder, 'last_frozen_dtype'):
@@ -199,6 +227,8 @@ def main(config_path):
         save_status(status='interrupted' if trainer.interrupted else 'failed', error=repr(error))
         raise
 
+    if not writer:
+        return
     validation_checkpoints = [
         callback
         for callback in trainer.callbacks
