@@ -137,11 +137,23 @@ def main(config_path):
     class ProgressState(Callback):
         def on_train_start(self, trainer, pl_module):
             if distributed:
+                self.start_step = trainer.global_step
+                if checkpoint_path and (config['data'].get('phone69_batching') or {}).get('per_rank_token_limit'):
+                    optimizer = trainer.optimizers[0]
+                    adam_step = max(int(s['step']) for s in optimizer.state.values())
+                    scheduler_step = trainer.lr_scheduler_configs[0].scheduler.last_epoch
+                    if not (self.start_step == adam_step == scheduler_step == resume_info['resume_global_step']
+                            and trainer.current_epoch == resume_info['resume_completed_epochs']
+                            and resume_info['resume_at_epoch_boundary']):
+                        raise RuntimeError('Unexpected restored DDP epoch, optimizer or scheduler progress')
+                    save_status(restored_adam_step=adam_step, restored_scheduler_step=scheduler_step,
+                                restored_learning_rate=optimizer.param_groups[0]['lr'],
+                                train_batches_per_epoch=trainer.num_training_batches)
                 print(f'DDP rank={trainer.global_rank}/{trainer.world_size} pid={os.getpid()} '
                       f'device={pl_module.device} batches={trainer.num_training_batches}', flush=True)
                 # The sampler has its own shared seed. Use independent dropout
                 # and Gate7 sampling streams after initializing identical weights.
-                torch.manual_seed(config['seed'] + trainer.global_rank)
+                torch.manual_seed(config['seed'] + trainer.global_rank + self.start_step * trainer.world_size)
             if start_history_phase(paths, checkpoint_path, resume_info, stopper):
                 save_status(history=paths['history'])
 
@@ -156,9 +168,18 @@ def main(config_path):
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
             if not hasattr(batch, 'feature_lengths'):
                 return
-            if distributed and trainer.global_step == 1:
-                print(f'DDP rank={trainer.global_rank} step=1 utterances={batch.target_lengths.numel()} '
-                      f'phones={int(batch.target_lengths.sum())}', flush=True)
+            initial_batch = distributed and trainer.global_step == self.start_step + 1
+            if initial_batch:
+                phones = batch.target_lengths.sum().to(device=pl_module.device, dtype=torch.long).reshape(1)
+                totals = [torch.empty_like(phones) for _ in range(trainer.world_size)]
+                torch.distributed.all_gather(totals, phones)
+                counts = torch.cat(totals).tolist()
+                limit = (config['data'].get('phone69_batching') or {}).get('per_rank_token_limit')
+                if max(counts) > (limit or config['data']['max_token_limit']) or sum(counts) > config['data']['max_token_limit']:
+                    raise RuntimeError('Observed DDP batch exceeds the configured Phone69 budget')
+                save_status(first_step_phones_per_rank=counts, first_step_global_phones=sum(counts))
+                print(f'DDP rank={trainer.global_rank} step={trainer.global_step} utterances={batch.target_lengths.numel()} '
+                      f'phones={counts[trainer.global_rank]} global_phones={sum(counts)}', flush=True)
             encoder = pl_module.model.transcriber
             compression = getattr(encoder, 'compression', None)
             observed = getattr(compression, 'last_lengths', None)
@@ -168,7 +189,7 @@ def main(config_path):
             lengths = observed.get('input') if isinstance(observed, dict) else None
             if isinstance(lengths, list) and 'stages' in observed:
                 self.frames += sum(lengths)
-            if trainer.global_step % 100 == 0 or trainer.is_last_batch or (distributed and trainer.global_step == 1):
+            if trainer.global_step % 100 == 0 or trainer.is_last_batch or initial_batch:
                 utterances, frames = self.utterances, self.frames
                 if distributed:
                     counts = torch.tensor([utterances, frames], device=pl_module.device)

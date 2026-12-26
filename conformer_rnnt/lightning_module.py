@@ -461,6 +461,23 @@ class CustomDataset(torch.utils.data.Dataset):
 # ---------------------------------------------------------------------------
 
 
+def phone69_rank_batches(batches, rank, world_size):
+    """Assign one already bounded local batch to each rank per optimizer step."""
+    if not 0 <= rank < world_size or not batches or not all(batches):
+        raise ValueError("Expected nonempty Phone69 batches and a valid DDP rank")
+    batches = list(batches)
+    # Complete a partial group by splitting, never by duplicating samples
+    # or merging two batches that independently meet the joint size limit.
+    while len(batches) % world_size:
+        i = max(range(len(batches)), key=lambda j: len(batches[j]))
+        batch = batches[i]
+        if len(batch) < 2:
+            raise ValueError("Too few Phone69 utterances to fill all ranks without padding")
+        cut = len(batch) // 2
+        batches[i:i + 1] = [batch[:cut], batch[cut:]]
+    return batches[rank::world_size]
+
+
 def split_phone69_batches(dataset, rank, world_size, seed, *, shuffle):
     """Shard utterances inside each prepacked batch, keeping one common batch order."""
     if not 0 <= rank < world_size:
@@ -667,11 +684,14 @@ class LibriSpeechRNNTModule(LightningModule):
                 raise ValueError("Phone69 Mel cache requires offline RNN-T, -ph labels, root and manifest_dir")
         self.phone69_mel_cache = phone69_mel_cache
         if phone69_batching is not None:
+            duration_limits = {"max_padded_frames", "phone_bucket_width", "validation_token_limit"}
             if (not phone69_mel_cache or not isinstance(phone69_batching, dict)
-                    or set(phone69_batching) not in ({"validation_token_limit"},
-                                                      {"max_padded_frames", "phone_bucket_width", "validation_token_limit"})
+                    or set(phone69_batching) not in ({"validation_token_limit"}, duration_limits,
+                                                      duration_limits | {"per_rank_token_limit"})
                     or any(type(n) is not int or n <= 0 for n in phone69_batching.values())):
                 raise ValueError("Expected a positive validation limit and optionally both duration batching limits")
+            if "per_rank_token_limit" in phone69_batching and global_batch_seed is None:
+                raise ValueError("A per-rank Phone69 budget requires distributed Phone69 batching")
         self.phone69_batching = phone69_batching
         if global_batch_seed is not None and (not phone69_mel_cache or rnnt_loss_reduction != "sum"):
             raise ValueError("Global Phone69 batches require cached Mel and summed RNN-T loss")
@@ -1357,30 +1377,42 @@ class LibriSpeechRNNTModule(LightningModule):
 
     def train_dataloader(self):
         # One CustomDataset per subset (batches never mix subsets), then concat
-        dataset = torch.utils.data.ConcatDataset(
-            [
-                CustomDataset(
-                    self._dataset(subset),
-                    max_token_limit=self.max_token_limit,
-                    phone69_batching=self.phone69_batching,
-                    sp_model=self.sp_model,
-                    rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
-                    max_padded_frames=self.max_padded_frames,
-                    strip_spaces=self.strip_spaces,
-                    frames_per_char=self.rnnt_frames_per_char,
-                    numel_limit=self.rnnt_numel_limit,
-                    hop_length=self._mel_kwargs["hop_length"],
-                    encoder_stride=self.encoder_stride,
-                )
-                for subset in self.train_subsets
-            ]
-        )
+        local_limit = (self.phone69_batching or {}).get("per_rank_token_limit")
+        if local_limit and local_limit * self.trainer.world_size != self.max_token_limit:
+            raise ValueError("Per-rank Phone69 budget times world size must equal max_token_limit")
+        subsets = []
+        for subset in self.train_subsets:
+            part = CustomDataset(
+                self._dataset(subset),
+                max_token_limit=local_limit or self.max_token_limit,
+                phone69_batching=self.phone69_batching,
+                sp_model=self.sp_model,
+                rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,
+                max_padded_frames=self.max_padded_frames,
+                strip_spaces=self.strip_spaces,
+                frames_per_char=self.rnnt_frames_per_char,
+                numel_limit=self.rnnt_numel_limit,
+                hop_length=self._mel_kwargs["hop_length"],
+                encoder_stride=self.encoder_stride,
+            )
+            if local_limit:
+                part.batches = phone69_rank_batches(part.batches, self.trainer.global_rank, self.trainer.world_size)
+            subsets.append(part)
+        # Construct the concatenation after splitting so its cumulative sizes
+        # count global steps. All ranks shuffle the same group indices.
+        dataset = torch.utils.data.ConcatDataset(subsets)
+        if local_limit:
+            sampler = torch.utils.data.DistributedSampler(
+                dataset, num_replicas=1, rank=0, shuffle=True, seed=self.global_batch_seed,
+            )
+        else:
+            sampler = self._global_batch_sampler(dataset, shuffle=True)
         return torch.utils.data.DataLoader(
             dataset,
             batch_size=None,
             collate_fn=self._train_collate_fn,
             num_workers=self.num_workers,
-            sampler=self._global_batch_sampler(dataset, shuffle=True),
+            sampler=sampler,
             shuffle=self.global_batch_seed is None,
             pin_memory=True,
             prefetch_factor=self.prefetch_factor if self.num_workers > 0 else None,

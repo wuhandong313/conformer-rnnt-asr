@@ -52,26 +52,34 @@ def plan(out, recipes, token_budget):
     return jobs
 
 
-def launch(recipe, cfg, folder, digest, devices, commit, state):
+def launch(recipe, cfg, folder, digest, devices, commit, state, *, resume=None):
     if head() != commit or sha(recipe) != digest:
         raise RuntimeError('Training revision or configuration changed while queued')
-    folder.mkdir(exist_ok=False)
+    if resume:
+        checkpoint = Path(cfg['paths']['from_checkpoint']).resolve(strict=True)
+        if (str(checkpoint) != resume['checkpoint'] or sha(checkpoint) != resume['sha256']
+                or resume['commit'] != commit or not resume['metadata']['resume_at_epoch_boundary']
+                or (folder / 'train.resume.json').exists()):
+            raise RuntimeError('Unexpected DDP resume checkpoint or previous continuation')
+    else:
+        folder.mkdir(exist_ok=False)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=','.join(devices), RESUME_LAST='0',
                OMP_NUM_THREADS='2', MKL_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2',
                PYTHONUNBUFFERED='1', PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')
     command = [sys.executable, '-m', 'torch.distributed.run', '--standalone', '--nnodes=1',
                f'--nproc-per-node={len(devices)}', '--max-restarts=0', TRAIN, str(recipe)]
-    with (folder / 'train.log').open('xb') as log:
+    with (folder / ('train.resume.log' if resume else 'train.log')).open('xb') as log:
         worker = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT)
-    save(folder / 'train.launch.json', dict(command=command, pid=worker.pid, start_utc=now(),
-         config=str(recipe), sha256=digest, commit=commit, devices=devices, resume=False,
+    save(folder / ('train.resume.json' if resume else 'train.launch.json'),
+         dict(command=command, pid=worker.pid, start_utc=now(),
+         config=str(recipe), sha256=digest, commit=commit, devices=devices, resume=bool(resume), resume_plan=resume,
          token_budget=cfg['data']['max_token_limit'], mel_cache=cfg['data']['phone69_mel_cache']))
     state('training', active=str(recipe), pid=worker.pid)
     code = worker.wait()
     if code:
-        raise RuntimeError(f'torchrun exited {code}, see {folder}/train.log')
-    result = finished(recipe, cfg)
+        raise RuntimeError(f'torchrun exited {code}, see {log.name}')
+    result = finished(recipe, cfg, resume)
     run = read_json(folder / 'run.json')
     if (result['code_commit'] != commit or run['world_size'] != len(GPUS)
             or run['visible_devices'] != ','.join(devices) or not run['split_phone69_batches']):
