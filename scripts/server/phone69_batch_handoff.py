@@ -57,7 +57,8 @@ def verify_identity(queue, run, controller, worker, *, c60=False):
             'Training or controller command changed')
 
 
-def verify_boundary(run, folder, epoch, step):
+def verify_boundary(run, folder, epoch, step, *, historical=False):
+    """A live run can rotate older validation winners. The handoff itself requires its winner."""
     import torch
 
     path = Path(run['epoch_boundary_checkpoint'])
@@ -77,7 +78,7 @@ def verify_boundary(run, folder, epoch, step):
             and cp['hyper_parameters'].get('freeze_input_and_first_layer', False) is frozen
             and cp['hyper_parameters']['max_token_limit'] == 6500
             and states and max(int(s['step']) for s in states.values()) == step
-            and cp['lr_schedulers'][0]['last_epoch'] == step and best_path.is_file()
+            and cp['lr_schedulers'][0]['last_epoch'] == step and (historical or best_path.is_file())
             and best_path.parent == path.parent, 'Incomplete checkpoint or missing best validation weights')
     return dict(completed_epochs=epoch, global_step=step, boundary_sha256=sha(path),
                 optimizer_states=len(states), best=str(best_path), best_loss=float(best['best_model_score']))

@@ -89,7 +89,7 @@ def identify(gpu, worker, uuid, folder):
     return queue, run
 
 
-def verify_source(run, folder, epoch, gpu):
+def verify_source(run, folder, epoch, gpu, *, historical=False):
     step = epoch * SINGLE_STEPS
     last = run['last_epoch_throughput']
     require(last['epoch'] == epoch and last['epoch_utterances'] == 132553, 'Incomplete source epoch')
@@ -100,7 +100,7 @@ def verify_source(run, folder, epoch, gpu):
                           layers=[2, single.JOBS[gpu][1]-2], detector=None, mixer=None,
                           filter='none', window_size=5, weight_predictor_mode='diff5')
         run = dict(run, offline_native_definition=definition)
-    return verify_boundary(run, folder, epoch, step)
+    return verify_boundary(run, folder, epoch, step, historical=historical)
 
 
 def common_epoch(runs):
@@ -251,9 +251,11 @@ def main(commit, workers):
         require(ddp.gpu_query(uuid, 'compute-apps=pid').split() == [str(worker)],
                 f'GPU {gpu} has a different workload')
         runs.append(run)
-    # Validate every live source before allowing any worker to be retired.
+    # During an epoch the top-k callback can already have replaced the previous
+    # epoch's validation winner. Require that file only at the actual handoff.
     for gpu, row in zip(ddp.GPUS, runs):
-        verify_source(row, jobs[gpu][2], row['epoch_boundary_metadata']['resume_completed_epochs'], gpu)
+        verify_source(row, jobs[gpu][2], row['epoch_boundary_metadata']['resume_completed_epochs'], gpu,
+                      historical=True)
     epoch = common_epoch([read_json(jobs[g][2] / 'run.json') for g in ddp.GPUS])
     OUT.mkdir(exist_ok=False)
     pending = [str(job[0]) for job in jobs.values()]

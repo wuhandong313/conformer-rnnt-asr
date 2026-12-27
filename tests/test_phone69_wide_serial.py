@@ -73,6 +73,33 @@ class WideSerialTests(unittest.TestCase):
                     serial.retire(7, 23, 'GPU-card', folder, 1, 'rev')
                 kill.assert_not_called()
 
+    def test_rotated_top_k_only_allowed_for_historical_inspection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'checkpoints/epoch-boundary-epoch=01-step=2557-demo.ckpt'
+            path.parent.mkdir()
+            path.write_bytes(b'snapshot')
+            winner = path.with_name('val-older.ckpt')
+            meta = dict(resume_at_epoch_boundary=True, resume_completed_epochs=1, resume_global_step=2557,
+                        previous_max_token_limit=6500)
+            row = dict(epoch_boundary_metadata=meta, epoch_boundary_checkpoint=str(path),
+                       config=str(serial.single.recipe_for(4)), offline_native_definition={'version': 2},
+                       last_epoch_throughput=dict(epoch=1, epoch_utterances=132553))
+            cp = dict(epoch=1, global_step=2557, phone69_epoch_boundary=meta, offline_native_definition={'version': 2},
+                      hyper_parameters={'max_token_limit': 6500}, lr_schedulers=[{'last_epoch': 2557}],
+                      optimizer_states=[dict(state={0: {'step': 2557}})],
+                      loops={'fit_loop': {'epoch_progress': {'current': {'completed': 1}}}},
+                      callbacks={'val': dict(monitor='Losses/val_loss', best_model_path=str(winner), best_model_score=8)})
+            with patch('torch.load', return_value=cp):
+                self.assertEqual(serial.verify_source(row, folder, 1, 4, historical=True)['global_step'], 2557)
+                with self.assertRaisesRegex(RuntimeError, 'missing best'):
+                    serial.verify_source(row, folder, 1, 4)
+                winner.touch()
+                self.assertEqual(serial.verify_source(row, folder, 1, 4)['best'], str(winner))
+                cp['lr_schedulers'][0]['last_epoch'] -= 1
+                with self.assertRaises(RuntimeError):
+                    serial.verify_source(row, folder, 1, 4, historical=True)
+
     def test_check_source_pid_command_and_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
