@@ -59,15 +59,19 @@ def revision(commit):
             'Wrong or dirty deployment revision')
 
 
-def retire(folder, queue, launcher, ranks, epoch, commit, state):
+def retire(folder, queue, launcher, ranks, epoch, commit, state, *, steps_per_epoch=2531,
+           previous_limit=6500, source_dir=None, target_dir=None, verify=None):
+    """Switch a verified four-GPU launcher only after publishing a complete epoch."""
+    verify = verify or identify
+    out = target_dir or OUT
     current = folder / 'run.json'
-    source_state = ddp.WIDE_OUT / 'queue_state.json'
-    step = epoch * 2531
+    source_state = (source_dir or ddp.WIDE_OUT) / 'queue_state.json'
+    step = epoch * steps_per_epoch
     run = read_json(current)
-    identify(queue, run, launcher, ranks)
+    verify(queue, run, launcher, ranks)
     require(run['epoch'] == epoch < run['min_epochs'] and run['global_step'] < step
             and run['epoch_boundary_metadata']['resume_completed_epochs'] == epoch - 1
-            and run['epoch_boundary_metadata']['resume_global_step'] == step - 2531,
+            and run['epoch_boundary_metadata']['resume_global_step'] == step - steps_per_epoch,
             'Requested boundary has passed or metadata changed')
     state('waiting_for_boundary', epoch=epoch, step=step, source_launcher=launcher)
     while True:
@@ -78,7 +82,7 @@ def retire(folder, queue, launcher, ranks, epoch, commit, state):
         if run['epoch_boundary_metadata']['resume_completed_epochs'] == epoch:
             break
         time.sleep(0.02 if run['global_step'] >= step - 100 else 1)
-    identify(queue, run, launcher, ranks)
+    verify(queue, run, launcher, ranks)
     os.kill(ranks[0], signal.SIGSTOP)
     try:
         wait_for(ranks[0], 'T', 5)
@@ -87,10 +91,10 @@ def retire(folder, queue, launcher, ranks, epoch, commit, state):
                 and run['last_epoch_throughput']['epoch'] == epoch
                 and run['last_epoch_throughput']['epoch_utterances'] == 132553, 'Incomplete training epoch')
         revision(commit)
-        proof = verify_boundary(run, folder, epoch, step)
+        proof = verify_boundary(run, folder, epoch, step, previous_limit=previous_limit)
         # Preserve both validation winners and mutable last checkpoints before
         # Lightning resumes in the same directory with its original callbacks.
-        archive = OUT / 'before_resize'
+        archive = out / 'before_resize'
         archive.mkdir()
         for path in (folder / 'checkpoints').glob('*.ckpt'):
             if path.name.startswith('last'):
@@ -101,8 +105,8 @@ def retire(folder, queue, launcher, ranks, epoch, commit, state):
                       sha256=proof['boundary_sha256'],
                       commit=commit, metadata=run['epoch_boundary_metadata'], source_commit=queue['commit'],
                       previous_best=proof['best'], previous_best_loss=proof['best_loss'])
-        save(OUT / 'verified_boundary.json', dict(queue=queue, run=run, proof=proof, resume=resume, utc=now()))
-        identify(queue, run, launcher, ranks)
+        save(out / 'verified_boundary.json', dict(queue=queue, run=run, proof=proof, resume=resume, utc=now()))
+        verify(queue, run, launcher, ranks)
         require(read_json(source_state) == queue and read_json(current) == run, 'Source changed during verification')
         state('retiring_source', step=step, source_launcher=launcher)
         # Only the verified torchrun launcher is signalled. It shuts down its
@@ -116,8 +120,8 @@ def retire(folder, queue, launcher, ranks, epoch, commit, state):
     stopped = read_json(current)
     require(stopped['pid'] == ranks[0] and Path(stopped['epoch_boundary_checkpoint']).resolve(strict=True) == Path(resume['checkpoint'])
             and stopped['epoch_boundary_metadata'] == resume['metadata'], 'Source checkpoint changed')
-    save(OUT / 'source_exit.json', dict(run=stopped, queue=read_json(source_state), utc=now()))
-    save(source_state, dict(queue, status='superseded', updated=now(), continued_in=str(OUT),
+    save(out / 'source_exit.json', dict(run=stopped, queue=read_json(source_state), utc=now()))
+    save(source_state, dict(queue, status='superseded', updated=now(), continued_in=str(out), queued=[],
                            active=None, pid=None, controller_pid=None, completed_epochs=epoch, global_step=step))
     return resume
 

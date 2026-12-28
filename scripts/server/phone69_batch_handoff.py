@@ -57,14 +57,14 @@ def verify_identity(queue, run, controller, worker, *, c60=False):
             'Training or controller command changed')
 
 
-def verify_boundary(run, folder, epoch, step, *, historical=False):
+def verify_boundary(run, folder, epoch, step, *, historical=False, previous_limit=6500):
     """A live run can rotate older validation winners. The handoff itself requires its winner."""
     import torch
 
     path = Path(run['epoch_boundary_checkpoint'])
     frozen = run['config'] == str(sweep.FROZEN)
     expected = dict(resume_at_epoch_boundary=True, resume_completed_epochs=epoch,
-                    resume_global_step=step, previous_max_token_limit=6500)
+                    resume_global_step=step, previous_max_token_limit=previous_limit)
     require(path.parent == folder / 'checkpoints' and path.name.startswith(
         f'epoch-boundary-epoch={epoch:02d}-step={step}-') and run['epoch_boundary_metadata'] == expected,
         'Missing full FP32 boundary')
@@ -76,7 +76,7 @@ def verify_boundary(run, folder, epoch, step, *, historical=False):
             and cp['loops']['fit_loop']['epoch_progress']['current']['completed'] == epoch
             and cp['offline_native_definition'] == run['offline_native_definition']
             and cp['hyper_parameters'].get('freeze_input_and_first_layer', False) is frozen
-            and cp['hyper_parameters']['max_token_limit'] == 6500
+            and cp['hyper_parameters']['max_token_limit'] == previous_limit
             and states and max(int(s['step']) for s in states.values()) == step
             and cp['lr_schedulers'][0]['last_epoch'] == step and (historical or best_path.is_file())
             and best_path.parent == path.parent, 'Incomplete checkpoint or missing best validation weights')
