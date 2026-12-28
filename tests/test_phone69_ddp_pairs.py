@@ -1,4 +1,4 @@
-"""Local CPU verification for the D128 rerun and four D96 pairs."""
+"""Local CPU verification for the D128 rerun and three D96 pairs."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,7 +14,7 @@ from scripts.server import phone69_ddp_queue as queue
 class PairedDepthTests(unittest.TestCase):
     def test_recipes_match_main_protocol_and_run_forward(self):
         expected = [('gate7', 128, 12)] + [
-            (method, 96, depth) for depth in (6, 8, 10, 12) for method in ('stride4', 'gate7')
+            (method, 96, depth) for depth in (6, 8, 10) for method in ('stride4', 'gate7')
         ]
         self.assertEqual(len(set(queue.PAIRED_RECIPES)), len(expected))
         reference = yaml.safe_load(queue.RECIPES[1].read_text())
@@ -68,7 +68,7 @@ class PairedDepthTests(unittest.TestCase):
                 queue.main('abc', paired_depths=True)
                 with self.assertRaises(FileExistsError):
                     queue.main('abc', paired_depths=True)
-                self.assertEqual(run.call_count, 9)
+                self.assertEqual(run.call_count, 7)
             state = queue.read_json(out / 'queue_state.json')
             self.assertEqual((state['status'], state['queued']), ('complete', []))
             rows = queue.read_json(out / 'deployment.json')['jobs']

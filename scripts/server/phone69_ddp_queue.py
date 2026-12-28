@@ -24,7 +24,7 @@ PAIRED_OUT = ROOT / 'output/phone69_ddp4_20261228'
 PAIRED_RECIPES = tuple(
     Path('configs') / PAIRED_OUT.name / f'server_phone69_460h_depth_{name}_b8300_s42_e80_ddp4.yaml'
     for name in ['gate7_d128_l12'] + [f'{method}_d96_l{depth:02d}'
-                                      for depth in (6, 8, 10, 12) for method in ('stride4', 'gate7')]
+                                      for depth in (6, 8, 10) for method in ('stride4', 'gate7')]
 )
 WIDE_OUT = ROOT / 'output/phone69_gate7_wide_ddp4_20261226'
 WIDE_GATE = Path('configs/server_phone69_460h_depth_gate7_d256_l08_ffn1024_h128_b6500_s42_e80_ddp4.yaml')
@@ -155,6 +155,6 @@ if __name__ == '__main__':
     group.add_argument('--wide-gate', action='store_true',
                        help='Run only the D256 L8 Gate7 experiment with FFN 1024 and a 128-wide gate.')
     group.add_argument('--paired-depths', action='store_true',
-                       help='Retrain Gate7 D128 L12, then run four Stride4/Gate7 depth pairs at D96.')
+                       help='Retrain Gate7 D128 L12, then run Stride4/Gate7 pairs at D96 L6, L8 and L10.')
     args = parser.parse_args()
     main(args.commit, wide_gate=args.wide_gate, paired_depths=args.paired_depths)
