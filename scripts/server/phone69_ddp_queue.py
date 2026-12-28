@@ -61,11 +61,14 @@ def plan(out, recipes, token_budget):
 def launch(recipe, cfg, folder, digest, devices, commit, state, *, resume=None):
     if head() != commit or sha(recipe) != digest:
         raise RuntimeError('Training revision or configuration changed while queued')
+    resume_stem = 'train.resume'
     if resume:
+        if resume.get('new_log'):
+            resume_stem += f"-b{int(cfg['data']['max_token_limit'])}"
         checkpoint = Path(cfg['paths']['from_checkpoint']).resolve(strict=True)
         if (str(checkpoint) != resume['checkpoint'] or sha(checkpoint) != resume['sha256']
                 or resume['commit'] != commit or not resume['metadata']['resume_at_epoch_boundary']
-                or (folder / 'train.resume.json').exists()):
+                or (folder / (resume_stem + '.json')).exists()):
             raise RuntimeError('Unexpected DDP resume checkpoint or previous continuation')
     else:
         folder.mkdir(exist_ok=False)
@@ -74,10 +77,10 @@ def launch(recipe, cfg, folder, digest, devices, commit, state, *, resume=None):
                PYTHONUNBUFFERED='1', PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True')
     command = [sys.executable, '-m', 'torch.distributed.run', '--standalone', '--nnodes=1',
                f'--nproc-per-node={len(devices)}', '--max-restarts=0', TRAIN, str(recipe)]
-    with (folder / ('train.resume.log' if resume else 'train.log')).open('xb') as log:
+    with (folder / (resume_stem + '.log' if resume else 'train.log')).open('xb') as log:
         worker = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT)
-    save(folder / ('train.resume.json' if resume else 'train.launch.json'),
+    save(folder / (resume_stem + '.json' if resume else 'train.launch.json'),
          dict(command=command, pid=worker.pid, start_utc=now(),
          config=str(recipe), sha256=digest, commit=commit, devices=devices, resume=bool(resume), resume_plan=resume,
          token_budget=cfg['data']['max_token_limit'], mel_cache=cfg['data']['phone69_mel_cache']))

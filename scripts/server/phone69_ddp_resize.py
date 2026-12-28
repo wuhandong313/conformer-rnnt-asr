@@ -60,13 +60,13 @@ def revision(commit):
 
 
 def retire(folder, queue, launcher, ranks, epoch, commit, state, *, steps_per_epoch=2531,
-           previous_limit=6500, source_dir=None, target_dir=None, verify=None):
+           previous_limit=6500, source_dir=None, target_dir=None, verify=None, step_offset=0):
     """Switch a verified four-GPU launcher only after publishing a complete epoch."""
     verify = verify or identify
     out = target_dir or OUT
     current = folder / 'run.json'
     source_state = (source_dir or ddp.WIDE_OUT) / 'queue_state.json'
-    step = epoch * steps_per_epoch
+    step = step_offset + epoch * steps_per_epoch
     run = read_json(current)
     verify(queue, run, launcher, ranks)
     require(run['epoch'] == epoch < run['min_epochs'] and run['global_step'] < step

@@ -147,3 +147,74 @@ class PairedBatchTests(unittest.TestCase):
                   patch.object(batch.ddp, 'launch', side_effect=launch)):
                 batch.run_queue(jobs, resume, devices, 'rev', Mock(), pending, done)
             self.assertEqual((pending, len(done)), ([], 7))
+
+    def test_larger_batch_has_its_own_epoch_offset_and_paths(self):
+        out = Path(yaml.safe_load(batch.SOURCE.read_text())['paths']['exp_dir']).parent
+        with (patch.object(batch.ddp, 'PAIRED_OUT', out),
+              patch.object(batch, 'B34000_OUT', out.parent / batch.B34000_OUT.name)):
+            larger = batch.plan(larger=True)
+        self.assertEqual(len(larger), 7)
+        self.assertEqual(9 * 640 + batch.B26000_OFFSET, 7 * 1980 + 2 * 640)
+        for i, (path, cfg, folder, digest) in enumerate(larger):
+            src = yaml.safe_load(batch.target(batch.ddp.PAIRED_RECIPES[i]).read_text())
+            self.assertEqual((cfg['model'], cfg['training']), (src['model'], src['training']))
+            self.assertEqual(cfg['data']['max_token_limit'], 34000)
+            self.assertEqual(cfg['data']['phone69_batching']['per_rank_token_limit'], 8500)
+            self.assertEqual(cfg['data']['phone69_batching']['validation_token_limit'], 6500)
+            self.assertEqual(516 // cfg['trainer']['val_check_interval'], 9)
+            self.assertEqual(cfg['trainer']['val_check_interval'], 52)
+            if i == 0:
+                self.assertEqual(folder, Path(src['paths']['exp_dir']))
+                self.assertNotEqual(src['paths']['from_checkpoint'], cfg['paths']['from_checkpoint'])
+            else:
+                self.assertIsNone(cfg['paths']['from_checkpoint'])
+                self.assertNotEqual(folder, Path(src['paths']['exp_dir']))
+
+    def test_larger_source_must_be_the_paired_b26000_continuation(self):
+        ranks = [11, 12, 13, 14]
+        recipe = str(batch.target(batch.SOURCE))
+        q = dict(status='training', controller_pid=9, pid=10, active=recipe, commit=batch.B26000_COMMIT,
+                 completed=[], queued=[str(batch.target(p)) for p in batch.PENDING], target_epoch=7,
+                 gpus=[4, 5, 6, 7], devices=list('abcd'))
+        r = dict(status='training', pid=11, config=recipe, config_sha256=sha(recipe), world_size=4,
+                 precision='32-true', max_token_limit=26000, split_phone69_batches=True, resume_checkpoint='cp',
+                 visible_devices='a,b,c,d', code_commit=batch.B26000_COMMIT, resume_completed_epochs=7,
+                 resume_global_step=13860, restored_adam_step=13860, restored_scheduler_step=13860,
+                 train_batches_per_epoch=640)
+        args = {9: ['python', '-Bu', 'scripts/server/phone69_paired_batch.py', batch.B26000_COMMIT,
+                    '--launcher', '5', '--ranks', '1', '2', '3', '4', '--epoch', '7'],
+                10: ['python', '-m', 'torch.distributed.run', '--standalone', '--nnodes=1', '--nproc-per-node=4',
+                     '--max-restarts=0', batch.ddp.TRAIN, recipe],
+                **{pid: ['python', '-u', batch.ddp.TRAIN, recipe] for pid in ranks}}
+        with patch.object(batch, 'process', side_effect=lambda pid: ('S', args[pid])):
+            batch.identify(q, r, 10, ranks, larger=True)
+            for change in ({'max_token_limit': 8300}, {'restored_adam_step': 0}, {'train_batches_per_epoch': 516}):
+                with self.assertRaises(RuntimeError):
+                    batch.identify(q, dict(r, **change), 10, ranks, larger=True)
+            with self.assertRaises(RuntimeError):
+                batch.identify(q, r, 10, ranks)
+
+    def test_second_resume_keeps_first_logs_intact(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            recipe = batch.target(batch.SOURCE, True)
+            cfg = yaml.safe_load(recipe.read_text())
+            source = root / 'boundary.ckpt'
+            source.write_bytes(b'old state')
+            cfg['paths']['from_checkpoint'] = str(source.resolve())
+            resume = dict(checkpoint=str(source.resolve()), sha256=sha(source), commit='rev', new_log=True,
+                          metadata=dict(resume_at_epoch_boundary=True))
+            for ext in ('json', 'log'):
+                (root / ('train.resume.' + ext)).write_bytes(b'original')
+            save(root / 'run.json', dict(world_size=4, visible_devices='a,b,c,d', split_phone69_batches=True))
+            with (patch.object(batch.ddp, 'head', return_value='rev'),
+                  patch.object(batch.ddp, 'finished', return_value={'code_commit': 'rev'}),
+                  patch.object(batch.ddp.subprocess, 'Popen') as process):
+                process.return_value.pid = 71
+                process.return_value.wait.return_value = 0
+                batch.ddp.launch(recipe, cfg, root, sha(recipe), list('abcd'), 'rev', Mock(), resume=resume)
+                with self.assertRaises(RuntimeError):
+                    batch.ddp.launch(recipe, cfg, root, sha(recipe), list('abcd'), 'rev', Mock(), resume=resume)
+            for ext in ('json', 'log'):
+                self.assertEqual((root / ('train.resume.' + ext)).read_bytes(), b'original')
+                self.assertTrue((root / ('train.resume-b34000.' + ext)).is_file())
