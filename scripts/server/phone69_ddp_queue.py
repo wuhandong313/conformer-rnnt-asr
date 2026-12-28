@@ -20,6 +20,12 @@ OUT = ROOT / 'output/phone69_ddp4_20261226'
 LOCKS = ROOT / 'output/phone69_transfer_20261222'
 RECIPES = tuple(Path(f'configs/server_phone69_460h_depth_{name}_b8300_s42_e80_ddp4.yaml')
                 for name in ('stride4_d128_l14', 'gate7_d128_l12'))
+PAIRED_OUT = ROOT / 'output/phone69_ddp4_20261228'
+PAIRED_RECIPES = tuple(
+    Path('configs') / PAIRED_OUT.name / f'server_phone69_460h_depth_{name}_b8300_s42_e80_ddp4.yaml'
+    for name in ['gate7_d128_l12'] + [f'{method}_d96_l{depth:02d}'
+                                      for depth in (6, 8, 10, 12) for method in ('stride4', 'gate7')]
+)
 WIDE_OUT = ROOT / 'output/phone69_gate7_wide_ddp4_20261226'
 WIDE_GATE = Path('configs/server_phone69_460h_depth_gate7_d256_l08_ffn1024_h128_b6500_s42_e80_ddp4.yaml')
 TRAIN = 'scripts/server/train_phone69_460h_one.py'
@@ -87,11 +93,16 @@ def launch(recipe, cfg, folder, digest, devices, commit, state, *, resume=None):
     return result
 
 
-def main(expected_commit, *, wide_gate=False):
+def main(expected_commit, *, wide_gate=False, paired_depths=False):
     os.chdir(ROOT)
     if head() != expected_commit or subprocess.check_output(['git', 'status', '--porcelain']):
         raise RuntimeError('Expected a clean checkout at the requested revision')
-    out, recipes, budget = (WIDE_OUT, (WIDE_GATE,), 6500) if wide_gate else (OUT, RECIPES, 8300)
+    if paired_depths:
+        if wide_gate:
+            raise ValueError('Select only one queue')
+        out, recipes, budget = PAIRED_OUT, PAIRED_RECIPES, 8300
+    else:
+        out, recipes, budget = (WIDE_OUT, (WIDE_GATE,), 6500) if wide_gate else (OUT, RECIPES, 8300)
     jobs = plan(out, recipes, budget)
     devices = [gpu_query(g, 'gpu=uuid') for g in GPUS]
     if len(set(devices)) != len(GPUS) or not all(d.startswith('GPU-') for d in devices):
@@ -99,6 +110,12 @@ def main(expected_commit, *, wide_gate=False):
     pending = [str(j[0]) for j in jobs]
     completed = []
     out.mkdir(exist_ok=False)
+    if paired_depths:
+        save(out / 'deployment.json', dict(commit=expected_commit, gpus=GPUS, devices=devices,
+             jobs=[dict(config=str(recipe), sha256=digest, exp_dir=str(folder),
+                        learning_rate=cfg['training']['learning_rate'], token_limit=budget,
+                        log=str(folder / 'train.log'), best_marker=str(folder / 'best_checkpoint.txt'))
+                   for recipe, cfg, folder, digest in jobs]))
 
     def state(status, **extra):
         save(out / 'queue_state.json', dict(status=status, updated=now(), controller_pid=os.getpid(),
@@ -115,8 +132,14 @@ def main(expected_commit, *, wide_gate=False):
                 while any(gpu_query(device, 'compute-apps=pid') for device in devices):
                     state('waiting_for_gpus')
                     time.sleep(30)
+                if paired_depths and [gpu_query(g, 'gpu=uuid') for g in GPUS] != devices:
+                    raise RuntimeError('Physical GPU mapping changed')
                 active = pending.pop(0)
-                completed.append(launch(*job, devices, expected_commit, state))
+                state('launching', active=active)
+                result = launch(*job, devices, expected_commit, state)
+                if paired_depths and result['global_step'] != 1980 * result['epoch']:
+                    raise RuntimeError(f'Expected 1980 global updates per epoch for {active}')
+                completed.append(result)
                 state('validated', last=active)
             state('complete')
     except BaseException as exc:
@@ -128,7 +151,10 @@ def main(expected_commit, *, wide_gate=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('commit')
-    parser.add_argument('--wide-gate', action='store_true',
-                        help='Run only the D256 L8 Gate7 experiment with FFN 1024 and a 128-wide gate.')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--wide-gate', action='store_true',
+                       help='Run only the D256 L8 Gate7 experiment with FFN 1024 and a 128-wide gate.')
+    group.add_argument('--paired-depths', action='store_true',
+                       help='Retrain Gate7 D128 L12, then run four Stride4/Gate7 depth pairs at D96.')
     args = parser.parse_args()
-    main(args.commit, wide_gate=args.wide_gate)
+    main(args.commit, wide_gate=args.wide_gate, paired_depths=args.paired_depths)
