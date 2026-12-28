@@ -266,7 +266,7 @@ class CustomDataset(torch.utils.data.Dataset):
         encoder_stride: Offline time reduction factor for indexed English data.
         max_padded_frames: Optional CTC batch cap on padded Mel frame count.
         phone69_batching: Optional Phone69 training limits using exact cached Mel frame counts.
-        min_shard_batch: Minimum validation utterances needed to feed every DDP rank.
+        min_shard_batch: Minimum utterances per global batch to feed every DDP rank.
     """
 
     def __init__(
@@ -421,7 +421,7 @@ class CustomDataset(torch.utils.data.Dataset):
                     cur, cur_t, cur_u = [], 0.0, 0
                 cur.append(i)
                 cur_t, cur_u = max(cur_t, t), max(cur_u, u)
-            # A guarded split can leave fewer validation utterances than ranks.
+            # A guarded split can leave fewer utterances than ranks.
             # Borrow from the previous piece of this same token-bounded batch.
             # Never pad or discard examples, or relax the joint tensor limit.
             if len(kept) > start and 0 < len(cur) < min_shard_batch:
@@ -1385,6 +1385,8 @@ class LibriSpeechRNNTModule(LightningModule):
             part = CustomDataset(
                 self._dataset(subset),
                 max_token_limit=local_limit or self.max_token_limit,
+                min_shard_batch=(self.trainer.world_size
+                                 if self.global_batch_seed is not None and not local_limit else 1),
                 phone69_batching=self.phone69_batching,
                 sp_model=self.sp_model,
                 rnnt_vocab=0 if self.decoder_type == "ctc" else self.blank_idx + 1,

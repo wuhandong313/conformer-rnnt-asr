@@ -11,12 +11,37 @@ import torch
 import yaml
 
 from conformer_rnnt.compression.coverage_gate import gate_objective
-from conformer_rnnt.lightning_module import CustomDataset, split_phone69_batches
+from conformer_rnnt.lightning_module import CustomDataset, LibriSpeechRNNTModule, split_phone69_batches
 from phone69_tokenizer import FixedPhone69Tokenizer
 from scripts.server import phone69_ddp_queue as queue
 
 
 class GlobalBatchTests(unittest.TestCase):
+    def test_training_guard_shares_a_two_utterance_remainder_without_changing_step_count(self):
+        # Simulate the first train-clean-100 batch at B8300. The guard splits 38 into 36 + 2.
+        labels = {str(i): 'HH AH0 L' for i in range(38)}
+        source = SimpleNamespace(_walker=list(labels), phone_transcripts=labels,
+                                 word_index=None, _url='train-clean-100')
+        cfg = yaml.safe_load(queue.RECIPES[1].read_text())
+        cfg['paths']['global_stats_path'] = 'assets/statistics/global_stats.json'
+        cfg['data'].update(train_subset=[source._url], num_workers=0, max_token_limit=114,
+                           rnnt_numel_limit=37 * len('HH AH0 L') * 3.5 * 4 * 70)
+        model = LibriSpeechRNNTModule.from_config(cfg)
+        shards = []
+        with patch.object(model, '_dataset', return_value=source):
+            for rank in range(4):
+                model.trainer = SimpleNamespace(global_rank=rank, world_size=4)
+                loader = model.train_dataloader()
+                self.assertEqual(len(loader), 2)
+                part = loader.dataset.datasets[0].batches
+                self.assertTrue(all(part))
+                shards.append(part)
+            model.global_batch_seed = None
+            original = model.train_dataloader().dataset.datasets[0].batches
+            self.assertEqual(list(map(len, original)), [36, 2])
+        for step, expected in enumerate((range(34), range(34, 38))):
+            self.assertEqual(sorted(i for part in shards for i in part[step]), list(expected))
+
     def test_validation_guard_keeps_every_utterance_once_on_four_ranks(self):
         # Each original 21-utterance batch hits the joint guard after 20.
         labels = {str(i): 'HH AH0 L' for i in range(42)}
