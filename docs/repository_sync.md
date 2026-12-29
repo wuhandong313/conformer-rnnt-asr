@@ -1,5 +1,18 @@
 # 原仓库分支与三端同步
 
+## 2026-12-29 · 4.10 的 D96 十二层接续训练
+
+原七组实验在 `/home/researcher/conformer-rnnt-asr-phone69-92cbf68` 下按提交 `dbef7eb698d303e3eaffafc9adb1c3752aa54fab` 逐组核对版本。原队列运行期间保留该工作目录。十二层的[配置](../configs/phone69_ddp4_l12_b34000_20261229/)和[调度脚本](../scripts/server/phone69_d96_l12.py)使用独立的 `main` 工作目录 `/home/researcher/conformer-rnnt-asr-phone69-d96-l12-20261229`。完整部署提交见下表中的 `deployment.json`。
+
+| 用途 | 位置 |
+| --- | --- |
+| 原七组队列 | 原工作目录下的 `output/phone69_ddp4_b34000_20261228/queue_state.json` |
+| 第八、九组 | 原工作目录下的 `output/phone69_ddp4_l12_b34000_20261229/`，含 `deployment.json`、`queue_state.json` 和两个实验目录 |
+| 十二层调度日志 | 原工作目录下的 `output/ph69_d96_l12_b34000_1229.log`，对应同名 tmux 会话 |
+| 模型与训练记录 | 每个实验目录内的 `best_checkpoint.txt`、`checkpoints/`、`run.json`、`train.launch.json`、`train.log` 和 `lightning_logs/` |
+
+接续队列等待前七组全部通过校验，再使用原工作目录下 `output/phone69_transfer_20261222/` 的 GPU 4–7 锁。先从头训练 Stride4，再从头训练 Gate7。两者相对各自十层配方只改层数和输出位置。若原队列失败、顺序或设备变动，检查调度日志及两份状态文件，避免手工重复启动。
+
 ## 2026-12-24 · Phone69 460h 实验同步
 
 主服务器和 4.10 的 Phone69 交接实验使用 `main`。见[8 组实验的配置、队列及权重索引](../artifacts/runs/phone69_transfer_20261222/README.md)。记录提交只增加归档和说明，训练版本以各次启动时的完整提交 ID 为准。

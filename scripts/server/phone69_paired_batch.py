@@ -111,11 +111,13 @@ def check_devices(queue, devices, ranks):
         require(pid in active and active.issubset(ranks), 'Unexpected GPU workload')
 
 
-def run_queue(jobs, resume, devices, commit, state, pending, completed):
+def run_queue(jobs, resume, devices, commit, state, pending, completed, *, lock_dir=None):
+    # A successor checkout must coordinate on the original four physical GPU locks.
+    lock_dir = ddp.LOCKS if lock_dir is None else lock_dir
     with ExitStack() as stack:
         state('waiting_for_locks')
         for gpu in ddp.GPUS:
-            lock = stack.enter_context((ddp.LOCKS / f'gpu{gpu}.lock').open('a'))
+            lock = stack.enter_context((lock_dir / f'gpu{gpu}.lock').open('a'))
             fcntl.flock(lock, fcntl.LOCK_EX)
         for job in jobs:
             recipe, cfg, folder, _ = job
