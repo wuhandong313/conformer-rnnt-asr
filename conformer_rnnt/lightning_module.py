@@ -15,6 +15,7 @@ import torch
 import torchaudio
 from pytorch_lightning import LightningModule
 from torch import Tensor
+from torch.utils.checkpoint import checkpoint
 from torch.utils.data import Dataset
 from torchaudio._internal import download_url_to_file
 from torchaudio.datasets.utils import _extract_tar, _load_waveform
@@ -647,6 +648,7 @@ class LibriSpeechRNNTModule(LightningModule):
         freeze_input_and_first_layer: bool = False,
         phone69_batching: Optional[dict] = None,
         global_batch_seed: Optional[int] = None,
+        checkpoint_encoder_layers: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -761,10 +763,20 @@ class LibriSpeechRNNTModule(LightningModule):
             m for m in self.model.transcriber.modules() if isinstance(m, (CoverageGate, Gate7Selector))
         )
         self.has_gate = bool(self._gate_modules)
+        if checkpoint_encoder_layers:
+            if (compression_stages != [] or segment_attention != {"method": "extrema"}
+                    or time_reduction_stride != 1):
+                raise ValueError("Layer rematerialization requires the full-rate extrema encoder")
+            self.model.transcriber.checkpoint_layers = True
+        if rnnt_loss_chunk == "joint" and (
+            decoder != "rnnt" or rnnt_loss_reduction != "sum" or paper_control is not None
+            or rnnt_group_numel_limit <= 0 or rnnt_group_max_b < 1
+        ):
+            raise ValueError("Grouped joiner needs summed RNN-T and positive group bounds")
         if decoder == "ctc":
             self.loss = torch.nn.CTCLoss(blank=self.blank_idx, reduction="none", zero_infinity=False)
         else:
-            if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk != "batch"):
+            if self.has_gate and (rnnt_loss_reduction != "sum" or rnnt_loss_chunk not in ("batch", "joint")):
                 raise ValueError("Coverage gating needs summed batched RNN-T loss")
             self.loss = torchaudio.transforms.RNNTLoss(
                 blank=self.blank_idx,
@@ -982,6 +994,7 @@ class LibriSpeechRNNTModule(LightningModule):
             rnnt_loss_reduction=training_cfg.get("rnnt_loss_reduction", "sum"),
             rnnt_loss_clamp=training_cfg.get("rnnt_loss_clamp", 1.0),
             rnnt_loss_chunk=training_cfg.get("rnnt_loss_chunk", "batch"),
+            checkpoint_encoder_layers=training_cfg.get("checkpoint_encoder_layers", False),
             rnnt_group_numel_limit=float(
                 training_cfg.get("rnnt_group_numel_limit", 2.5e8)
             ),
@@ -1114,6 +1127,63 @@ class LibriSpeechRNNTModule(LightningModule):
         prepended_targets[:, 0] = self.blank_idx
         prepended_target_lengths = batch.target_lengths + 1
 
+        if self.rnnt_loss_chunk == "joint":
+            loss = self._grouped_joint_loss(batch, prepended_targets, prepended_target_lengths)
+            auxiliary_losses = {}
+        else:
+            loss, auxiliary_losses = self._full_joint_loss(batch, prepended_targets, prepended_target_lengths)
+        # Weight epoch averages by utterances, including unequal DDP tails.
+        bsz = batch.targets.size(0)
+        distributed = self.global_batch_seed is not None and self._trainer is not None and self.trainer.world_size > 1
+        self.log(
+            f"Losses/{step_type}_loss",
+            loss / bsz,
+            on_step=True,
+            on_epoch=True,
+            batch_size=bsz,
+            sync_dist=distributed,
+        )
+        # Keep validation checkpoint selection on the same RNN-T criterion as WWZip.
+        for name, values in auxiliary_losses.items():
+            self.log(f"Losses/{step_type}_{name}", values.mean(), batch_size=bsz)
+            loss = loss + values.sum()
+        # DDP averages gradients. Restore the summed-loss update of one
+        # global batch, without scaling the displayed per-utterance loss.
+        return loss * self.trainer.world_size if distributed and step_type == "train" else loss
+
+    def _grouped_joint_loss(self, batch, prepended_targets, prepended_target_lengths):
+        """Bound joint lattice memory without splitting the encoder batch, BN or policy baseline."""
+        source, src = self.model.transcribe(batch.features, batch.feature_lengths)
+        pred, pred_len, _ = self.model.predict(prepended_targets, prepended_target_lengths, None)
+        src = src.clamp_max(source.size(1)).int()
+        tgt = batch.target_lengths.int()
+        # Ordinary batches stay on the original fast path, without a device sync.
+        b, t, u = source.size(0), source.size(1), pred.size(1)
+        if b <= self.rnnt_group_max_b and b * t * u * (self.blank_idx + 1) <= self.rnnt_group_numel_limit:
+            logits, _, _ = self.model.join(source, src, pred, pred_len)
+            with torch.autocast(device_type=source.device.type, enabled=False):
+                self.last_rnnt_dtypes = (logits.dtype, torch.float32)
+                loss = self.loss(logits.float(), batch.targets, src, tgt)
+                return self._gate_loss(loss, tgt) if self.has_gate else loss
+        times, labels = torch.stack((src, tgt)).tolist()
+        groups = self._pack_groups(times, labels, self.blank_idx + 1)
+
+        losses = []
+        for lo, hi in groups:
+            t, u = max(times[lo:hi]), max(labels[lo:hi])
+            args = (source[lo:hi, :t], src[lo:hi], pred[lo:hi, :u + 1], pred_len[lo:hi])
+            if torch.is_grad_enabled() and len(groups) > 1:
+                logits, _, _ = checkpoint(self.model.join, *args, use_reentrant=False, preserve_rng_state=False)
+            else:
+                logits, _, _ = self.model.join(*args)
+            with torch.autocast(device_type=source.device.type, enabled=False):
+                self.last_rnnt_dtypes = (logits.dtype, torch.float32)
+                losses.append(self.loss(logits.float(), batch.targets[lo:hi, :u].contiguous(), src[lo:hi], tgt[lo:hi]))
+        if self.has_gate:
+            return self._gate_loss(torch.cat(losses), tgt)
+        return torch.stack(losses).sum()
+
+    def _full_joint_loss(self, batch, prepended_targets, prepended_target_lengths):
         auxiliary_losses = {}
         if self.control_kind == "tadastride" or self.auxiliary is not None:
             if self.control_kind == "tadastride":
@@ -1143,28 +1213,7 @@ class LibriSpeechRNNTModule(LightningModule):
             output = output.float()
             self.last_rnnt_dtypes = (joiner_dtype, output.dtype)
             loss = self._rnnt_loss(output, batch.targets, src_lengths, target_lengths)
-        # reduction="sum": `loss` is a whole-batch sum. Batching is dynamic
-        # (batch_size=None, and the collate can drop over-limit batches), so a
-        # plain mean-over-batches swings tens of percent between validations
-        # from composition alone. Divide by the utterance count and pass
-        # batch_size so the epoch aggregate is sum(loss) / sum(utterances).
-        bsz = batch.targets.size(0)
-        distributed = self.global_batch_seed is not None and self._trainer is not None and self.trainer.world_size > 1
-        self.log(
-            f"Losses/{step_type}_loss",
-            loss / bsz,
-            on_step=True,
-            on_epoch=True,
-            batch_size=bsz,
-            sync_dist=distributed,
-        )
-        # Keep validation checkpoint selection on the same RNN-T criterion as WWZip.
-        for name, values in auxiliary_losses.items():
-            self.log(f"Losses/{step_type}_{name}", values.mean(), batch_size=bsz)
-            loss = loss + values.sum()
-        # DDP averages gradients. Restore the summed-loss update of one
-        # global batch, without scaling the displayed per-utterance loss.
-        return loss * self.trainer.world_size if distributed and step_type == "train" else loss
+        return loss, auxiliary_losses
 
     def _gate_loss(self, loss, target_lengths):
         """Keep the selector's policy gradient for either per-utterance loss."""

@@ -116,6 +116,15 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
             ),
         )
 
+    strategy = trainer_cfg.get("strategy", "auto")
+    if "ddp_bucket_cap_mb" in trainer_cfg:
+        from pytorch_lightning.strategies import DDPStrategy
+        cap = trainer_cfg["ddp_bucket_cap_mb"]
+        if strategy != "ddp" or type(cap) is not int or cap <= 0:
+            raise ValueError("ddp_bucket_cap_mb requires DDP and a positive integer")
+        # Overlap reductions with the rest of backward on the small D128 model.
+        strategy = DDPStrategy(bucket_cap_mb=cap, gradient_as_bucket_view=True, find_unused_parameters=False)
+
     return Trainer(
         log_every_n_steps=trainer_cfg.get("log_every_n_steps", 10),
         default_root_dir=exp_dir,
@@ -125,7 +134,7 @@ def build_trainer(config: Dict[str, Any]) -> Trainer:
         num_nodes=trainer_cfg.get("num_nodes", 1),
         devices=trainer_cfg.get("devices", 1),
         accelerator=trainer_cfg.get("accelerator", "cuda"),
-        strategy=trainer_cfg.get("strategy", "auto"),
+        strategy=strategy,
         use_distributed_sampler=not trainer_cfg.get("split_phone69_batches", False),
         sync_batchnorm=trainer_cfg.get("sync_batchnorm", False),
         # A rank-zero-only TQDM hook can trigger a metric all-reduce while

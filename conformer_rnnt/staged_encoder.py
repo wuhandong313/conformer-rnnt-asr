@@ -1,16 +1,39 @@
 """Whole-utterance Conformer with explicitly positioned compression modules."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from functools import partial
 from typing import List, Optional, Tuple
 
 import torch
 from torch import Tensor
+from torch.utils.checkpoint import checkpoint
 
 from conformer_rnnt.compression.stages import CompressionSchedule
 from conformer_rnnt.compression.segment_attention import install_segment_attention
 from conformer_rnnt.encoder import TimeReduction, _make_conformer, _masked_conformer, _rotary_layer
 from conformer_rnnt.position_encoding import MelRotaryPositions, make_position_encoding
+
+
+@contextmanager
+def _recompute_batchnorm(layer):
+    """Recompute in training mode with disposable running statistics, including SyncBN."""
+    buffers = []
+    try:
+        for norm in layer.modules():
+            if isinstance(norm, torch.nn.modules.batchnorm._BatchNorm) and norm.track_running_stats:
+                for name in ("running_mean", "running_var", "num_batches_tracked"):
+                    original = getattr(norm, name)
+                    buffers.append((norm, name, original))
+                    setattr(norm, name, original.clone())
+        yield
+    finally:
+        for norm, name, original in buffers:
+            setattr(norm, name, original)
+
+
+def _layer_contexts(layer):
+    return nullcontext(), _recompute_batchnorm(layer)
 
 
 class StagedConformerEncoder(torch.nn.Module):
@@ -32,6 +55,7 @@ class StagedConformerEncoder(torch.nn.Module):
         super().__init__()
         self.sequence_mode = "offline"
         self.frozen_frontend_fp32 = False
+        self.checkpoint_layers = False
         self.time_reduction_stride = time_reduction_stride
         dim = time_reduction_input_dim * time_reduction_stride
         self.input_linear = torch.nn.Linear(input_dim, time_reduction_input_dim, bias=False)
@@ -41,6 +65,7 @@ class StagedConformerEncoder(torch.nn.Module):
         self.compression = CompressionSchedule(
             compression_stages, num_layers, input_dim, dim,
             execution_backend=compression_execution_backend,
+            allow_empty=segment_attention == {"method": "extrema"} and time_reduction_stride == 1,
         )
         if self.compression.after_projection and time_reduction_stride != 1:
             raise ValueError("Projected Gate7 requires time_reduction_stride=1")
@@ -81,11 +106,12 @@ class StagedConformerEncoder(torch.nn.Module):
             and len(self.compression.stages) == 1 and input.device.type != "mps" and input.size(1) > 0
             and not self.compression.record_indices
         )
-        # The L1 Gate7 receives the original Mel lengths. Its single batched
-        # transfer already includes them, so do not synchronize before L1.
+        # L1 Gate7 and packed extrema already transfer the original Mel lengths
+        # together with the output lengths. Do not synchronize again before L1.
         reuse_gate_input = (
             self.time_reduction_stride == 1 and self.compression.execution_backend == "batched"
-            and self.compression.has_gate and len(self.compression.stages) == 1
+            and (self.compression.has_gate or self.compression.has_packed_extrema)
+            and len(self.compression.stages) == 1
             and self.compression.definitions[0]["after_layer"] == 1
         )
         self.compression.start_batch(lengths, device_padded=device_padded, defer_input_lengths=reuse_gate_input)
@@ -135,7 +161,16 @@ class StagedConformerEncoder(torch.nn.Module):
             for end, block in zip(self.block_ends, self.conformer_blocks):
                 frozen = self.frozen_frontend_fp32 and end == 1
                 with torch.autocast(device_type=x.device.type, enabled=False) if frozen else nullcontext():
-                    if self.compression.has_gate and self.compression.execution_backend == "batched":
+                    if self.checkpoint_layers and self.training and torch.is_grad_enabled():
+                        # Full-rate KV-only encoder. Every rank recomputes the same layers,
+                        # including the SyncBN collectives and the original dropout masks.
+                        x = x.transpose(0, 1)
+                        for layer in block.conformer_layers:
+                            x = checkpoint(layer, x, input_padding, use_reentrant=False,
+                                           context_fn=partial(_layer_contexts, layer))
+                        x = x.transpose(0, 1)
+                    elif (not self.compression.stages or (self.compression.execution_backend == "batched"
+                          and (self.compression.has_gate or self.compression.has_packed_extrema))):
                         # The first block sees padded Mel. A later block sees the
                         # exact maximum output width already computed by Gate7.
                         if reuse_gate_input and end == 1:

@@ -174,15 +174,25 @@ def gate_objective(nll: Tensor, phones: Tensor, log_prob: Tensor, *, distributed
     return nll.sum() + (policy - policy.detach())
 
 
-class DualHeadCoverageMixer(nn.Module):
-    """Share window features, then predict seven fusion logits and one retention score."""
+class WindowWeightMixer(nn.Module):
+    """Gate7 window trunk and weight branch, without a retention score."""
 
-    def __init__(self, input_dim: int, hidden_dim: int, weight_head_dim: int, score_head_dim: int) -> None:
+    def __init__(self, input_dim: int, hidden_dim: int, weight_head_dim: int) -> None:
         super().__init__()
         self.shared = nn.Sequential(nn.Linear(input_dim, hidden_dim), nn.SiLU())
         self.weight_head = nn.Sequential(
             nn.Linear(hidden_dim, weight_head_dim), nn.SiLU(), nn.Linear(weight_head_dim, 7),
         )
+
+    def forward(self, features: Tensor) -> Tensor:
+        return self.weight_head(self.shared(features))
+
+
+class DualHeadCoverageMixer(WindowWeightMixer):
+    """Share window features, then predict seven fusion logits and one retention score."""
+
+    def __init__(self, input_dim: int, hidden_dim: int, weight_head_dim: int, score_head_dim: int) -> None:
+        super().__init__(input_dim, hidden_dim, weight_head_dim)
         self.score_head = nn.Sequential(
             nn.Linear(hidden_dim, score_head_dim), nn.SiLU(), nn.Linear(score_head_dim, 1),
         )
@@ -191,6 +201,59 @@ class DualHeadCoverageMixer(nn.Module):
         hidden = self.shared(features)
         # CoverageGate applies the validity mask and softmax only to the first seven logits.
         return torch.cat((self.weight_head(hidden), self.score_head(hidden)), dim=-1)
+
+
+def window_features(frames, distances, centers, existing, lengths):
+    """Seven original frames and six adjacent distances for each packed center."""
+    with torch.no_grad():
+        pos = centers[:, :, None] + torch.arange(-3, 4, device=frames.device)
+        valid = existing[:, :, None] & (pos >= 0) & (pos < lengths[:, None, None])
+        clipped = pos.clamp_min(0).minimum((lengths - 1).clamp_min(0)[:, None, None])
+        rows = torch.arange(frames.size(0), device=frames.device)[:, None, None]
+    windows = frames[rows, clipped]
+    edge = F.pad(distances, (0, 1))[rows, clipped[:, :, :-1]]
+    edge = edge.masked_fill(~(valid[:, :, :-1] & valid[:, :, 1:]), 0)
+    features = torch.cat((windows.flatten(2), edge.to(frames.dtype)), dim=-1)
+    return windows, valid, features
+
+
+class ExtremaFrames(nn.Module):
+    """Retain all cosine extrema. Return their center values or seven-frame mixtures."""
+
+    def __init__(self, feature_dim: int, *, weights: Optional[dict] = None):
+        super().__init__()
+        self.mixer = WindowWeightMixer(7 * feature_dim + 6, **weights) if weights else None
+        self.record_indices = False
+        self.last_indices = None
+
+    def forward(self, frames: Tensor, lengths: Tensor):
+        n = lengths.to(device=frames.device, dtype=torch.long)
+        time = frames.size(1)
+        distances = adjacent_cosine_distances(frames)
+        with torch.no_grad():
+            mask = frame_mask_from_cosine_distances(distances, n)[:, :time]
+            kept = mask.sum(1)
+            sizes, counts = torch.stack((n, kept)).tolist()
+            if any(size < 0 or size > time for size in sizes):
+                raise ValueError("Invalid sequence lengths")
+            self.last_lengths = dict(input=sizes, output=counts)
+            self.last_candidate_lengths = counts
+            self.last_indices = None
+            positions = torch.arange(time, device=frames.device).expand_as(mask)
+            packed = positions.masked_fill(~mask, time).sort(1).values[:, :max(counts, default=0)]
+            active = packed < time
+            centers = packed.masked_fill(~active, 0)
+            if self.record_indices:
+                trace = [row[:k] for row, k in zip(centers.tolist(), counts)]
+                self.last_indices = dict(centres=trace, retained=trace)
+        if self.mixer is None or max(sizes, default=0) <= 1:
+            output = frames.gather(1, centers.unsqueeze(-1).expand(-1, -1, frames.size(2)))
+        else:
+            windows, valid, features = window_features(frames, distances, centers, active, n)
+            logits = self.mixer(features).masked_fill(~valid, -torch.inf)
+            weights = logits.masked_fill(~active[:, :, None], 0).softmax(-1)
+            output = (windows * weights.unsqueeze(-1)).sum(2)
+        return output.masked_fill(~active[:, :, None], 0), kept.to(lengths)
 
 
 class CoverageGate(nn.Module):
@@ -217,7 +280,7 @@ class CoverageGate(nn.Module):
         self.policy_log_prob: Optional[Tensor] = None
 
     def forward(self, frames: Tensor, lengths: Tensor):
-        batch, time, width = frames.shape
+        batch, time, _ = frames.shape
         if lengths.shape != (batch,):
             raise ValueError("Invalid sequence lengths")
         self.policy_log_prob = None
@@ -266,16 +329,7 @@ class CoverageGate(nn.Module):
             m = centers.size(1)
             rank = torch.arange(m, device=device)[None, :]
             extra = kept - required.sum(1)
-            pos = centers[:, :, None] + torch.arange(-3, 4, device=device)
-            valid = existing[:, :, None] & (pos >= 0) & (pos < n[:, None, None])
-            clipped = pos.clamp_min(0).minimum((n - 1).clamp_min(0)[:, None, None])
-            rows = torch.arange(batch, device=device)[:, None, None]
-
-        windows = frames[rows, clipped]
-        # Replicated endpoint pairs contribute a zero distance.
-        edge = F.pad(distances, (0, 1))[rows, clipped[:, :, :-1]]
-        edge = edge.masked_fill(~(valid[:, :, :-1] & valid[:, :, 1:]), 0)
-        features = torch.cat((windows.reshape(batch, m, 7 * width), edge.to(frames.dtype)), dim=-1)
+        windows, valid, features = window_features(frames, distances, centers, existing, n)
         prediction = self.mixer(features)
         optional = existing & ~required
         sampled, self.policy_log_prob = choose_centers(prediction[..., 7], optional, extra, self.training)
@@ -284,7 +338,7 @@ class CoverageGate(nn.Module):
         pick = torch.where(selected, rank, m).sort(dim=1).values[:, :max(outputs)]
         active = pick < m
         pick = pick.clamp_max(m - 1)
-        row = rows[:, :, 0]
+        row = torch.arange(batch, device=device)[:, None]
         if self.record_indices:
             chosen = centers[row, pick].masked_fill(~active, -1).tolist()
             self.last_indices = dict(centres=candidates, retained=[c[:k] for c, k in zip(chosen, outputs)])

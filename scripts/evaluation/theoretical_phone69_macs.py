@@ -69,10 +69,10 @@ def stages(model):
             rate = item['detector'].get('candidate_rate')
             if kind != 'coverage_gate' or type(rate) not in (int, float) or not 0 < rate <= 1:
                 raise ValueError('Uniform candidates require a valid Gate7 candidate rate')
-        if kind not in ('learned', 'hard', 'coverage_gate'):
+        if kind not in ('learned', 'hard', 'coverage_gate', 'weighted7'):
             raise ValueError('Unsupported mixer')
-        if kind == 'coverage_gate' and (item.get('window_size') != 7
-                                        or item.get('weight_predictor_mode') != 'frames_and_distances'):
+        if kind in ('coverage_gate', 'weighted7') and (
+                item.get('window_size') != 7 or item.get('weight_predictor_mode') != 'frames_and_distances'):
             raise ValueError('Unexpected coverage gate layout')
         if kind == 'learned' and (item.get('window_size', 5) != 5
                                  or item.get('weight_predictor_mode') != 'five_frames'):
@@ -264,6 +264,11 @@ def encoder_macs(model, trace):
                                  + (h + 7) * dims['weight_head_dim']
                                  + (h + 1) * dims['score_head_dim'])
             out['fusion_mlp'] += stage['candidates'] * per_candidate
+            out['fusion_weighted_sum'] += k * 7 * width
+        if schedule[site]['mixer']['type'] == 'weighted7':
+            mixer = schedule[site]['mixer']
+            h = mixer['hidden_dim']
+            out['fusion_mlp'] += k * ((7 * width + 6) * h + (h + 7) * mixer['weight_head_dim'])
             out['fusion_weighted_sum'] += k * 7 * width
         if schedule[site]['mixer']['type'] == 'learned':
             w = schedule[site].get('window_size', 5)

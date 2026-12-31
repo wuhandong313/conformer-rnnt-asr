@@ -10,16 +10,16 @@ from typing import Any, Dict, List
 import torch
 
 from conformer_rnnt.compression.detectors import build_detector
-from conformer_rnnt.compression.coverage_gate import CoverageGate
+from conformer_rnnt.compression.coverage_gate import CoverageGate, ExtremaFrames
 from conformer_rnnt.compression.natural import NaturalPeakCompression
 from conformer_rnnt.compression.projected_gate import ProjectedGate7
 
 
-def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[dict]:
+def normalize_compression_stages(stages: List[dict], num_layers: int, *, allow_empty=False) -> List[dict]:
     """Reject ambiguous or unsupported stage recipes instead of ignoring them."""
     if type(num_layers) is not int or num_layers < 1:
         raise ValueError("Staged compression requires a positive integer model.num_layers")
-    if not isinstance(stages, list) or not stages:
+    if not isinstance(stages, list) or (not stages and not allow_empty):
         raise ValueError("compression.stages must be a non-empty list")
     allowed = {
         "after_layer", "detector", "mixer", "window_size",
@@ -68,6 +68,19 @@ def normalize_compression_stages(stages: List[dict], num_layers: int) -> List[di
                 )
                 or detector.get("preprocess", "none") != "none"):
             raise ValueError("Placement experiments require an unsmoothed cosine distance detector")
+        if isinstance(mixer, dict) and mixer.get("type") == "weighted7":
+            if (layer == 0 or detector["type"] != "cosine_diff" or stage.get("window_size") != 7
+                    or stage.get("weight_predictor_mode") != "frames_and_distances"
+                    or stage.get("neighborhood_radius", 0) != 0
+                    or set(mixer) != {"type", "hidden_dim", "weight_head_dim"}
+                    or any(type(mixer[k]) is not int or mixer[k] < 1 for k in ("hidden_dim", "weight_head_dim"))):
+                raise ValueError("weighted7 requires encoder extrema, a seven-frame trunk and only a weight head")
+            normalized.append({
+                "after_layer": layer, "detector": {**detector, "preprocess": "none"},
+                "mixer": mixer, "window_size": 7, "weight_predictor_mode": "frames_and_distances",
+                "neighborhood_radius": 0,
+            })
+            continue
         if isinstance(mixer, dict) and mixer.get("type") == "coverage_gate":
             fraction = mixer.get("candidate_fraction")
             if "dual_head" in mixer:
@@ -155,7 +168,11 @@ def placement_options_from_config(model_config: Dict[str, Any]) -> Dict[str, Any
     return {
         **({"segment_attention": model_config["segment_attention"]} if "segment_attention" in model_config else {}),
         "encoder_num_layers": num_layers,
-        "compression_stages": normalize_compression_stages(compression["stages"], num_layers),
+        "compression_stages": normalize_compression_stages(
+            compression["stages"], num_layers,
+            allow_empty=model_config.get("segment_attention") == {"method": "extrema"}
+            and model_config.get("time_reduction_stride") == 1,
+        ),
     }
 
 
@@ -164,7 +181,7 @@ class CompressionSchedule(torch.nn.Module):
 
     def __init__(
         self, stages: List[dict], num_layers: int, input_dim: int, hidden_dim: int,
-        *, execution_backend: str = "reference",
+        *, execution_backend: str = "reference", allow_empty: bool = False,
     ):
         super().__init__()
         if execution_backend not in ("reference", "batched"):
@@ -173,7 +190,7 @@ class CompressionSchedule(torch.nn.Module):
         self.device_padded = False
         self.definitions = []
         modules = []
-        for stage in normalize_compression_stages(stages, num_layers):
+        for stage in normalize_compression_stages(stages, num_layers, allow_empty=allow_empty):
             if stage.get("placement") == "after_projection":
                 mixer = stage["mixer"]
                 self.definitions.append({**stage, "feature_dim": hidden_dim, "input_domain": "projected_mel"})
@@ -194,6 +211,15 @@ class CompressionSchedule(torch.nn.Module):
                     batched_plan=execution_backend == "batched",
                 ))
                 continue
+            if stage["mixer"]["type"] == "weighted7":
+                weights = {k: v for k, v in stage["mixer"].items() if k != "type"}
+                modules.append(ExtremaFrames(dim, weights=weights))
+                continue
+            if (execution_backend == "batched" and stage["after_layer"] > 0
+                    and stage["detector"]["type"] == "cosine_diff"
+                    and stage["mixer"]["type"] == "hard" and not stage["neighborhood_radius"]):
+                modules.append(ExtremaFrames(dim))
+                continue
             modules.append(NaturalPeakCompression(
                 detector=stage["detector"], mixer=stage["mixer"], feature_dim=dim,
                 window_size=stage.get("window_size", 5),
@@ -203,6 +229,7 @@ class CompressionSchedule(torch.nn.Module):
             ))
         self.stages = torch.nn.ModuleList(modules)
         self.has_gate = any(isinstance(stage, (CoverageGate, ProjectedGate7)) for stage in modules)
+        self.has_packed_extrema = any(isinstance(stage, ExtremaFrames) for stage in modules)
         self.after_projection = any(stage.get("placement") == "after_projection" for stage in self.definitions)
         self._index = {stage["after_layer"]: i for i, stage in enumerate(self.definitions)}
         self.last_lengths = None

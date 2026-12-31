@@ -47,7 +47,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
     )
     from conformer_rnnt.compression.mixers import HardSelectMixer, LearnedWeightMixer
     from conformer_rnnt.compression.natural import NaturalPeakCompression
-    from conformer_rnnt.compression.coverage_gate import CoverageGate
+    from conformer_rnnt.compression.coverage_gate import CoverageGate, ExtremaFrames
 
     def conformer_hook(weight_entries):
         def count(module, inputs):
@@ -79,12 +79,13 @@ def observe(model, counts, lengths, *, extrema_weights=None):
         return count
 
     def compression_hook(module, inputs, output):
-        if isinstance(module, CoverageGate):
+        if isinstance(module, (CoverageGate, ExtremaFrames)):
             n = int(inputs[1].item())
             if n > 1:
                 d = inputs[0].shape[-1]
                 counts["detector_dots"] += (n - 1) * d
-                counts["fusion_weighted_sum"] += int(output[1].item()) * 7 * d
+                if module.mixer is not None:
+                    counts["fusion_weighted_sum"] += int(output[1].item()) * 7 * d
             return
         if module.passthrough:
             return
@@ -136,7 +137,7 @@ def observe(model, counts, lengths, *, extrema_weights=None):
             layer.register_forward_pre_hook(conformer_hook(weights))
         elif hasattr(layer, "last_segment_counts"):
             layer.register_forward_hook(segment_hook)
-        elif isinstance(layer, (NaturalPeakCompression, CoverageGate)):
+        elif isinstance(layer, (NaturalPeakCompression, CoverageGate, ExtremaFrames)):
             layer.register_forward_hook(compression_hook)
     for module in (encoder.input_linear, encoder.output_linear):
         module.register_forward_hook(linear_hook("projections"))
