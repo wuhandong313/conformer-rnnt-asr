@@ -166,6 +166,69 @@ class G12AblationTests(unittest.TestCase):
             self.assertEqual([r['variant'] for r in done], list(jobs))
             self.assertEqual(verify.call_count, 8)
 
+    def test_fresh_8500_queue_skips_both_smaller_budgets(self):
+        actual = queue.plan(full_batch=True)
+        for name, group in actual.items():
+            self.assertEqual(len(group), 1)
+            path, cfg, folder, digest = group[0]
+            _, ref, _ = queue.recipe(name, 2)
+            ref['paths'].update(exp_dir=str(folder), from_checkpoint=None)
+            self.assertEqual(cfg, ref)
+            self.assertEqual(folder.parent, queue.FULL_OUT)
+            self.assertEqual(cfg['data']['phone69_batching']['per_rank_token_limit'], 8500)
+            self.assertEqual(cfg['data']['max_token_limit'], 34000)
+            self.assertEqual(cfg['training']['min_epochs'], 40)
+            self.assertEqual(cfg['training']['epochs'], 80)
+            self.assertEqual(cfg['training']['warmup_steps'], 10000)
+        for item in queue.manifest(actual):
+            phase, = item['phases']
+            self.assertEqual(phase['steps_per_epoch'], 516)
+            self.assertEqual(phase['token_limit'], 34000)
+            self.assertEqual(phase['log'], str(Path(item['exp_dir']) / 'train.log'))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue.ddp, 'LOCKS', Path(tmp)), \
+                patch.object(queue, 'check_checkout'), patch.object(queue, 'read_json') as record, \
+                patch.object(queue.ddp, 'gpu_query', side_effect=lambda g, q: str(g) if q == 'gpu=uuid' else ''), \
+                patch.object(queue.ddp, 'launch', return_value=dict(epoch=40, global_step=20640)) as launch, \
+                patch.object(queue, 'save'), patch.object(queue, 'verify_boundary') as boundary:
+            cfg = actual[queue.VARIANTS[0]][0][1]
+            record.return_value = dict(precision='32-true', last_epoch_throughput=dict(epoch_utterances=132553),
+                                       early_stopping=cfg['training']['early_stopping'],
+                                       phone69_batching=cfg['data']['phone69_batching'])
+            pending, done = list(actual), []
+            queue.run(actual, ['4', '5', '6', '7'], 'commit', lambda *a, **kw: None, pending, done)
+            self.assertEqual(launch.call_count, 4)
+            self.assertTrue(all(c.kwargs['resume'] is None for c in launch.call_args_list))
+            self.assertEqual([r['variant'] for r in done], list(queue.VARIANTS))
+            self.assertEqual(pending, [])
+            boundary.assert_not_called()
+
+    def test_replacement_only_stops_the_pinned_launcher(self):
+        path, _, folder = queue.recipe(queue.VARIANTS[0], 0)
+        controller, launcher, ranks = 2, 3, [4, 5, 6, 7]
+        devices = list(map(str, ranks))
+        source = dict(status='training', pid=launcher, controller_pid=controller, commit=queue.PILOT_COMMIT,
+                      gpus=ranks, devices=devices, completed=[], queued=list(queue.VARIANTS[1:]), active=str(path))
+        run = dict(status='training', pid=ranks[0], config=str(path), config_sha256=queue.sha(path),
+                   code_commit=source['commit'], max_token_limit=8300, world_size=4, visible_devices=','.join(devices),
+                   epoch_boundary_metadata=dict(resume_completed_epochs=1, resume_global_step=1980))
+        commands = {controller: ['scripts/server/phone69_g12_ablation.py', source['commit']],
+                    launcher: ['python', '-m', 'torch.distributed.run', '--standalone', '--nnodes=1',
+                               '--nproc-per-node=4', '--max-restarts=0', queue.ddp.TRAIN, str(path)]}
+        commands.update({pid: [queue.ddp.TRAIN, str(path)] for pid in ranks})
+        with patch.object(queue, 'process', side_effect=lambda pid: ('R', commands[pid])), \
+                patch.object(queue, 'read_json', side_effect=lambda p: run if p.name == 'run.json' else source), \
+                patch.object(queue, 'save') as save, patch.object(queue, 'verify_boundary'), \
+                patch.object(queue, 'wait_for'), patch.object(queue.os, 'kill') as kill:
+            state = lambda *a, **kw: None
+            commands[6][-1] = 'unrelated'
+            with self.assertRaisesRegex(RuntimeError, 'identity'):
+                queue.replace_pilot(launcher, ranks, devices, state)
+            kill.assert_not_called()
+            commands[6][-1] = str(path)
+            queue.replace_pilot(launcher, ranks, devices, state)
+            kill.assert_called_once_with(launcher, queue.signal.SIGTERM)
+            self.assertEqual(save.call_args.args[1]['status'], 'superseded')
+
     def test_pinned_recipes(self):
         jobs = queue.plan()
         self.assertEqual(list(jobs), list(queue.VARIANTS))
