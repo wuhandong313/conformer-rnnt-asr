@@ -1,6 +1,20 @@
 # Phone69 460h 主干宽度和深度对照
 
-## 主实验
+## 论文结果（2027-01-01）
+
+[主实验与消融](../artifacts/evaluations/phone69_d128_20270101/results.md) 固定主干宽度 128，比较 6、8、10、12 层的 Stride4、首批 TadaStride 和 Gate7。Gate7 十二层采用四卡重训结果，原始版本单列备查。主表使用全量 test-clean 的 PER 和按 30 秒输入核算的编码器与压缩 GMAC。另表按实际音频秒数报告编码器、预测器及联合网络的计算量，解码为 CPU FP32、batch 1、beam 20。
+
+[消融表](../artifacts/evaluations/phone69_d128_20270101/ablation.tex) 分开列出十二层实验和 E 组。E 复用旧的十层无压缩权重，步长为 1，全程保留原始帧，所有层使用完整自注意力。十二层 C 组仍压缩注意力的键和值，不能代替 E。待完成的 C、D 组只在[进度表](../artifacts/evaluations/phone69_d128_20270101/ablation.csv)中记录状态。
+
+在仓库根目录使用 Python 3.10 或更高版本、NumPy 和 PyYAML 复核结果。重绘主图还需 Matplotlib。
+
+```sh
+python artifacts/evaluations/phone69_d128_20270101/verify_snapshot.py
+python artifacts/evaluations/phone69_d128_20270101/tex_d128.py
+python artifacts/evaluations/phone69_d128_20270101/plot_d128.py
+```
+
+## 主实验训练队列
 
 [主实验队列](../scripts/server/phone69_main_sweep.py) 共 16 组。先做 D128 再做 D256，每种宽度按 6、8、10、12 层配对，每对先 Gate7 后 Stride4。每次只训练一组，使用单卡 FP32、BF16 Mel 缓存和种子 42。训练 40 至 80 轮，每 200 步验证，早停按每轮最低 dev-clean loss 计算，等待 12 轮，最小改善量为 0.03。
 

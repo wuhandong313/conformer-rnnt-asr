@@ -1,0 +1,401 @@
+{
+  "stride4_d128_l06": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "tadastride_d128_l06": {
+    "projected_frames": 751,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "gate7_d128_l06": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      900,
+      900,
+      900,
+      900,
+      900
+    ],
+    "output_frames": 900,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 900,
+        "candidates": 1200
+      }
+    ],
+    "attention_segments": [
+      1225,
+      407,
+      393,
+      376,
+      369,
+      368
+    ]
+  },
+  "stride4_d128_l08": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "tadastride_d128_l08": {
+    "projected_frames": 751,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "gate7_d128_l08": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      906,
+      906,
+      906,
+      906,
+      906,
+      906,
+      906
+    ],
+    "output_frames": 906,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 906,
+        "candidates": 1207
+      }
+    ],
+    "attention_segments": [
+      1220,
+      408,
+      398,
+      388,
+      378,
+      375,
+      365,
+      369
+    ]
+  },
+  "stride4_d128_l10": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "tadastride_d128_l10": {
+    "projected_frames": 751,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "gate7_d128_l10": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      917,
+      917,
+      917,
+      917,
+      917,
+      917,
+      917,
+      917,
+      917
+    ],
+    "output_frames": 917,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 917,
+        "candidates": 1222
+      }
+    ],
+    "attention_segments": [
+      1216,
+      412,
+      406,
+      397,
+      391,
+      389,
+      392,
+      386,
+      384,
+      389
+    ]
+  },
+  "stride4_d128_l12": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "tadastride_d128_l12": {
+    "projected_frames": 751,
+    "layer_frames": [
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751,
+      751
+    ],
+    "output_frames": 751,
+    "stages": []
+  },
+  "gate7_d128_l12_ddp": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905,
+      905
+    ],
+    "output_frames": 905,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 905,
+        "candidates": 1206
+      }
+    ],
+    "attention_segments": [
+      1216,
+      403,
+      402,
+      394,
+      383,
+      375,
+      368,
+      365,
+      361,
+      356,
+      354,
+      360
+    ]
+  },
+  "gate7_d128_l12": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901
+    ],
+    "output_frames": 901,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 901,
+        "candidates": 1200
+      }
+    ],
+    "attention_segments": [
+      1221,
+      406,
+      402,
+      396,
+      389,
+      382,
+      377,
+      375,
+      375,
+      369,
+      362,
+      366
+    ]
+  },
+  "stride1_proj128": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001
+    ],
+    "output_frames": 3001,
+    "stages": []
+  },
+  "a_kv_hard": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001,
+      1001
+    ],
+    "output_frames": 1001,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 1001
+      }
+    ],
+    "attention_segments": [
+      1213,
+      457,
+      448,
+      438,
+      430,
+      419,
+      420,
+      421,
+      422,
+      419,
+      417,
+      418
+    ]
+  },
+  "b_kv_weight7": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203,
+      1203
+    ],
+    "output_frames": 1203,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 1203
+      }
+    ],
+    "attention_segments": [
+      1215,
+      543,
+      536,
+      528,
+      519,
+      512,
+      511,
+      511,
+      510,
+      503,
+      500,
+      498
+    ]
+  }
+}
