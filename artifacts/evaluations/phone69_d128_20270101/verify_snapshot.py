@@ -2,7 +2,7 @@
 
 Run with Python 3.10+, NumPy, and PyYAML. The old stride-one manifest contains the
 2,620 audio lengths. The calibration file stores pooled counts for each
-segmented encoder. Per-speaker errors and integer MAC counts are independent
+adaptive encoder. Per-speaker errors and integer MAC counts are independent
 inputs to the checks below. No GPU or training environment is required.
 """
 import csv
@@ -62,19 +62,29 @@ def fixed_duration(record, calibration):
     assert cfg["time_reduction_input_dim"] * cfg["time_reduction_stride"] == 128
     assert (cfg["ffn_dim"], cfg["num_heads"], cfg["input_dim"]) == (512, 8, 80)
     rates, pairs = [], None
-    if "segment_attention" in cfg:
+    if name in calibration:
         summary = calibration[name]
         quer, mem = summary["layer_frame_totals"], summary["layer_segment_totals"]
-        assert len(quer) == len(mem) == depth and summary["utterances"] == 2620
+        assert len(quer) == depth and summary["utterances"] == 2620
         assert quer[0] == 1947238 and len(set(quer[1:])) == 1
-        pairs = list(zip(quer, mem, strict=True))
-        stage = dict(after_layer=1, input_frames=quer[0], output_frames=quer[-1])
-        mixer = cfg["compression"]["stages"][0]["mixer"]["type"]
-        if mixer == "coverage_gate":
-            stage["candidates"] = summary["centers"]
+        if "segment_attention" in cfg:
+            assert cfg["segment_attention"]["method"] == "extrema"
+            pairs = list(zip(quer, mem, strict=True))
         else:
-            assert mixer in {"hard", "weighted7"} and summary["centers"] == quer[-1]
-        rates.append(stage)
+            assert name == "d_gate7_only" and mem == []
+        stages = cfg["compression"]["stages"]
+        if stages:
+            assert len(stages) == 1 and stages[0]["after_layer"] == 1
+            assert 0 < quer[-1] <= summary["centers"] <= quer[0]
+            stage = dict(after_layer=1, input_frames=quer[0], output_frames=quer[-1])
+            mixer = stages[0]["mixer"]["type"]
+            if mixer == "coverage_gate":
+                stage["candidates"] = summary["centers"]
+            else:
+                assert mixer in {"hard", "weighted7"} and summary["centers"] == quer[-1]
+            rates.append(stage)
+        else:
+            assert name == "c_kv_only" and quer[0] == quer[-1] and summary["centers"] == 0
     trace = projected_trace(cfg, (raw + 3) // 4 if tada else raw, rates, pairs)
     parts = encoder_macs(cfg, trace)
     if tada:
@@ -88,12 +98,17 @@ def full_encoder(name, depth, frames, calibration):
         summary = calibration[name]
         q, m = summary["layer_frame_totals"], summary["layer_segment_totals"]
         centers, n = summary["centers"], summary["utterances"]
+        segmented = bool(m)
+        if not segmented:
+            m = q
         weights = (4 * 128 * 512 + 5 * 128**2 + 31 * 128) * sum(q) + 2 * 128**2 * sum(m)
         projections = 80 * 128 * q[0] + 128 * 256 * q[-1]
         attention = 2 * 128 * summary["sum_query_times_memory"]
-        dots = 128 * (sum(q) - depth * n + q[0] - n)
-        fusion = 128 * sum(q)
-        if name != "a_kv_hard":
+        dots = 128 * (sum(q) - depth * n) if segmented else 0
+        fusion = 128 * sum(q) if segmented else 0
+        if centers:
+            dots += 128 * (q[0] - n)
+        if centers and name != "a_kv_hard":
             fusion += centers * ((7 * 128 + 6) * 64 + (64 + 7) * 32) + 7 * 128 * q[-1]
             if name != "b_kv_weight7":
                 fusion += centers * (64 + 1) * 16
@@ -154,20 +169,18 @@ def verify():
     models.update(legacy)
     variants = read("ablation.csv")
     assert [r["code"] for r in variants] == ["Full", "A", "B", "C", "D", "E"]
-    assert [r["status"] for r in variants] == ["verified"] * 3 + ["training", "queued", "verified"]
+    assert all(v["status"] == "verified" for v in variants)
     assert variants[0]["ID"] == "gate7_d128_l12_ddp"
     assert all(v["layers"] == "12" and v["scope"] == "12-layer comparison" for v in variants[:-1])
     assert variants[-1]["scope"] == "legacy only" and variants[-1]["ID"] == E
     for v in variants:
-        if v["status"] != "verified":
-            assert not any(v[k] for k in (GMAC, PER, "phone_errors", "output_frames_30s"))
-        elif v["ID"] in models:
+        if v["ID"] in models:
             original = models[v["ID"]]
             assert all(v[k] == original[k] for k in v.keys() & original.keys() if k != "scope")
         else:
             assert v["layers"] == "12"
             models[v["ID"]] = v
-    assert len({r["checkpoint_sha256_prefix"] for r in models.values()}) == len(models) == 16
+    assert len({r["checkpoint_sha256_prefix"] for r in models.values()}) == len(models) == 18
     manifest = LEGACY / "manifest.json"
     archive = json.loads((LEGACY / "attempt_01/result.json").read_text())
     assert sha(manifest) == archive["manifest_sha256"]
@@ -199,6 +212,9 @@ def verify():
     checks = index("checked_encoders.csv")
     traces = json.loads((HERE / "traces_30s.json").read_text())
     calibration = json.loads((HERE / "calibration.json").read_text())
+    assert set(calibration) == {k for k in models if k.startswith("gate7_")} | {
+        "a_kv_hard", "b_kv_weight7", "c_kv_only", "d_gate7_only"
+    }
     fixed, whole = index("macs_30s.csv"), index("component_counts.csv")
     rates = index("corpus_breakdown.csv")
     assert models.keys() == fixed.keys() == whole.keys() == rates.keys() == traces.keys() == checks.keys()
@@ -227,6 +243,10 @@ def verify():
         for kind, mac in zip(("encoder_compression", "predictor", "joiner", "total"), counts + [sum(counts)]):
             assert math.isclose(float(rates[name][kind + "_GMAC_per_audio_s"]), mac / DURATION / 1e9, rel_tol=1e-12)
     assert traces[E]["layer_frames"] == [3001] * 10 and "attention_segments" not in traces[E]
+    c, d = traces["c_kv_only"], traces["d_gate7_only"]
+    assert c["layer_frames"] == [3001] * 12 and len(c["attention_segments"]) == 12 and not c["stages"]
+    assert d["layer_frames"] == [3001] + [d["output_frames"]] * 11 and "attention_segments" not in d
+    assert d["output_frames"] <= d["stages"][0]["candidates"] <= 3001
     for item in read("budget.csv"):
         options = [r for r in read("main.csv") if r["method"] == item["method"]
                    and float(r[GMAC]) <= float(item["cap_GMAC_30s"])]
@@ -240,7 +260,7 @@ def verify():
         delta = 100 * (float(a[GMAC]) / float(b[GMAC]) - 1)
         assert math.isclose(delta, float(item["change_GMAC_pct"]), abs_tol=1e-12)
     verify_intervals(users)
-    print(f"Verified {len(models)} full results, including 12 main points, the historical reference and paired intervals.")
+    print(f"Verified {len(models)} full results, including 12 main results, 4 ablations, 1 historical run and 1 earlier G12. Checked paired intervals.")
 
 
 if __name__ == "__main__":

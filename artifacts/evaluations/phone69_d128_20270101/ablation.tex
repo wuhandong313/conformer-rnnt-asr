@@ -1,4 +1,4 @@
-% Requires \usepackage{booktabs}. Pending evaluations are excluded.
+% Requires \usepackage{booktabs}. Only verified rows are included.
 \begin{table*}[t]
 \centering
 \small
@@ -8,14 +8,16 @@
 Model & After layer 1 & Pooled K/V & Frames & Errors & PER (\%) & GMAC \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{12-layer encoders, width 128}} \\
-Full & Gate7 & Yes & 905 & 9,554 & 5.0544 & 6.7114 \\
+Full & WWZip & Yes & 905 & 9,554 & 5.0544 & 6.7114 \\
 A & Extrema centers & Yes & 1,001 & 9,745 & 5.1555 & 7.2768 \\
 B & Seven-frame weighting & Yes & 1,203 & 9,076 & 4.8015 & 8.7035 \\
+C & No frame reduction & Yes & 3,001 & 9,245 & 4.8909 & 23.8643 \\
+D & Gate7 & No & 901 & 9,365 & 4.9544 & 9.6432 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Historical reference only, 10 layers, width 128}} \\
 E & No compression & No & 3,001 & 9,424 & 4.9856 & 34.6122 \\
 \bottomrule
 \end{tabular}
-\caption{D128 variants on the same 2,620 test-clean utterances. Frames and encoder GMAC are projected to 30 seconds. Pooled K/V replaces keys and values with projections of segment means while retaining each query. A and B retain all extrema. The full model also selects centers and uses a different training batch schedule. E uses an earlier 10-layer checkpoint with stride one and full self-attention. It is excluded from the 12-layer comparison.}
+\caption{D128 variants on the same 2,620 test-clean utterances. Frames and encoder GMAC are projected to 30 seconds. Pooled K/V replaces keys and values with projections of segment means while retaining each query. A and B retain all extrema. C retains every query. D selects centers with full attention. The full model uses a staged batch schedule. E uses an earlier 10-layer checkpoint with stride one and full self-attention. It is excluded from the 12-layer comparison.}
 \label{tab:phone69-g12-ablation}
 \end{table*}

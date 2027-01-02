@@ -30,7 +30,7 @@ def main():
         r"\setlength{\tabcolsep}{6pt}",
         r"\begin{tabular}{@{}r rr rr rr@{}}",
         r"\toprule",
-        r"& \multicolumn{2}{c}{Stride 4} & \multicolumn{2}{c}{TadaStride} & \multicolumn{2}{c}{Gate7} \\",
+        r"& \multicolumn{2}{c}{Stride 4} & \multicolumn{2}{c}{TadaStride} & \multicolumn{2}{c}{WWZip} \\",
         r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}",
         r"Layers & PER (\%) & GMAC & PER (\%) & GMAC & PER (\%) & GMAC \\",
         r"\midrule",
@@ -43,8 +43,6 @@ def main():
             for key in ("PER69_percent", "GMAC_30s"):
                 best = float(item[key]) == min(float(row[key]) for row in items)
                 text = numeric(item, key, best)
-                if key == "PER69_percent" and item["ID"].endswith("_ddp"):
-                    text += r"$^{*}$"
                 cells.append(text)
         lines.append(" & ".join(cells) + r" \\")
     lines += [
@@ -53,16 +51,16 @@ def main():
         r"All encoders use 128 channels, eight heads, and feed-forward width 512. "
         r"GMAC counts encoder and compression operations for 30 seconds of audio. "
         r"Adaptive lengths are calibrated on the full test split. Bold marks the lowest value at each depth. "
-        r"TadaStride uses the initial runs. $^{*}$The 12-layer Gate7 result comes from a four-GPU rerun with a staged training batch budget.}",
+        r"TadaStride uses the initial runs. The 12-layer WWZip result comes from a four-GPU rerun with a staged training batch budget.}",
         r"\label{tab:phone69-d128}", r"\end{table*}",
     ]
     emit("table.tex", lines)
     variants = records("ablation.csv")
     assert [r["code"] for r in variants] == ["Full", "A", "B", "C", "D", "E"]
-    labels = {"Full":"Gate7", "A":"Extrema centers", "B":"Seven-frame weighting",
+    labels = {"Full":"WWZip", "A":"Extrema centers", "B":"Seven-frame weighting",
               "C":"No frame reduction", "D":"Gate7", "E":"No compression"}
     lines = [
-        r"% Requires \usepackage{booktabs}. Pending evaluations are excluded.",
+        r"% Requires \usepackage{booktabs}. Only verified rows are included.",
         r"\begin{table*}[t]", r"\centering", r"\small",
         r"\setlength{\tabcolsep}{5pt}",
         r"\begin{tabular}{@{}llcrrrr@{}}",r"\toprule",
@@ -87,7 +85,7 @@ def main():
         r"\bottomrule",r"\end{tabular}",
         r"\caption{D128 variants on the same 2,620 test-clean utterances. Frames and encoder GMAC are projected to 30 seconds. "
         r"Pooled K/V replaces keys and values with projections of segment means while retaining each query. "
-        r"A and B retain all extrema. The full model also selects centers and uses a different training batch schedule. "
+        r"A and B retain all extrema. C retains every query. D selects centers with full attention. The full model uses a staged batch schedule. "
         r"E uses an earlier 10-layer checkpoint with stride one and full self-attention. It is excluded from the 12-layer comparison.}",
         r"\label{tab:phone69-g12-ablation}",r"\end{table*}",
     ]

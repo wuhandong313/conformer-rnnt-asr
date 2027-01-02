@@ -397,5 +397,64 @@
       500,
       498
     ]
+  },
+  "c_kv_only": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001,
+      3001
+    ],
+    "output_frames": 3001,
+    "stages": [],
+    "attention_segments": [
+      1213,
+      1220,
+      1219,
+      1211,
+      1201,
+      1188,
+      1171,
+      1164,
+      1136,
+      1111,
+      1085,
+      1054
+    ]
+  },
+  "d_gate7_only": {
+    "projected_frames": 3001,
+    "layer_frames": [
+      3001,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901,
+      901
+    ],
+    "output_frames": 901,
+    "stages": [
+      {
+        "after_layer": 1,
+        "input_frames": 3001,
+        "output_frames": 901,
+        "candidates": 1200
+      }
+    ]
   }
 }

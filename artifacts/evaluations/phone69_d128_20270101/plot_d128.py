@@ -59,19 +59,18 @@ def main_curve():
         ys = [float(x[COL]) for x in series]
         ax.plot(xs, ys, color=color, alpha=.76, lw=1.85,solid_capstyle="round")
         for row,x,y,where in zip(series,xs,ys,locations[method],strict=True):
-            revised = row["ID"].endswith("_ddp")
             ax.scatter([x],[y],s=65 if marker!="^" else 80,marker=marker,facecolor=color,
                        edgecolor="white",linewidth=1.05,zorder=3)
-            ax.annotate(row["layers"] + ("*" if revised else ""), (x,y),
+            ax.annotate(row["layers"], (x,y),
                         xytext=where, textcoords="offset points",ha="center",va="center",
                         color=color,weight="semibold",fontsize=9.2,
                         bbox={"facecolor":"white","edgecolor":"none","pad":.3})
         handles.append(Line2D([],[],marker=marker,ms=7.4,markeredgecolor="white",lw=1.7,color=color,
-                              label=method if method!="Stride4" else "Stride 4"))
+                              label={"Stride4": "Stride 4", "Gate7": "WWZip"}.get(method, method)))
     ax.legend(handles=handles,loc="lower left",bbox_to_anchor=(0,1.04),ncols=3,frameon=False,
               handlelength=2.1,handletextpad=.5,borderaxespad=0,columnspacing=1.9,fontsize=10.3)
     fig.text(.978,.928,"D128   /   LibriSpeech 460 h",ha="right",va="center",fontsize=10.2,color=MUTED)
-    fig.text(.101,.035,"Labels give encoder depth.   * Four-GPU rerun with a different training batch schedule.",
+    fig.text(.101,.035,"Labels show encoder depth. The 12-layer WWZip run used a staged batch schedule.",
              fontsize=8.9,color=MUTED)
     export(fig,"d128-per-gmac")
 

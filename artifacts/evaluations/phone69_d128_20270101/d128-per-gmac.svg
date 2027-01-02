@@ -488,14 +488,14 @@ z
    </g>
    <g id="text_30">
     <g id="patch_16">
-     <path d="M 558.50133 257.880646
-L 576.667017 257.880646
-L 576.667017 248.424771
-L 558.50133 248.424771
+     <path d="M 560.906986 257.880646
+L 574.261361 257.880646
+L 574.261361 248.424771
+L 560.906986 248.424771
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="fill: #007668; font: 600 9.2px 'DejaVu Sans'; text-anchor: middle" x="567.584174" y="255.691334" transform="rotate(-0 567.584174 255.691334)">12*</text>
+    <text style="fill: #007668; font: 600 9.2px 'DejaVu Sans'; text-anchor: middle" x="567.584174" y="255.691334" transform="rotate(-0 567.584174 255.691334)">12</text>
    </g>
    <g id="legend_1">
     <g id="line2d_26">
@@ -560,7 +560,7 @@ z
      </g>
     </g>
     <g id="text_33">
-     <text style="fill: #182d3c; font: 10.3px 'DejaVu Sans'; text-anchor: start" x="280.091531" y="32.389826" transform="rotate(-0 280.091531 32.389826)">Gate7</text>
+     <text style="fill: #182d3c; font: 10.3px 'DejaVu Sans'; text-anchor: start" x="280.091531" y="32.389826" transform="rotate(-0 280.091531 32.389826)">WWZip</text>
     </g>
    </g>
   </g>
@@ -568,7 +568,7 @@ z
    <text style="fill: #526777; font: 10.2px 'DejaVu Sans'; text-anchor: end" x="598.536" y="27.697763" transform="rotate(-0 598.536 27.697763)">D128   /   LibriSpeech 460 h</text>
   </g>
   <g id="text_35">
-   <text style="fill: #526777; font: 8.9px 'DejaVu Sans'; text-anchor: start" x="61.812" y="333.504" transform="rotate(-0 61.812 333.504)">Labels give encoder depth.   * Four-GPU rerun with a different training batch schedule.</text>
+   <text style="fill: #526777; font: 8.9px 'DejaVu Sans'; text-anchor: start" x="61.812" y="333.504" transform="rotate(-0 61.812 333.504)">Labels show encoder depth. The 12-layer WWZip run used a staged batch schedule.</text>
   </g>
  </g>
  <defs>
